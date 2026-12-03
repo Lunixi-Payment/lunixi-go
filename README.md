@@ -118,6 +118,7 @@ refund, err := client.Payments.Refund(ctx, paymentID, &partial, "Customer return
 | Helper | Coverage |
 |---|---|
 | `Payments` | `CreateIntent`, `Get`, `List`, `Methods`, `ListPaymentMethods`, `Capture`, `Refund`, `Void` |
+| `Payments` refund to wallet | `RefundToWallet` (`POST /api/v1/payments/{id}/refund-to-wallet`, `payment:refund-to-wallet`, signed, key required; only `amount`, `reason`, `programId`, `customerId`; a captured LIVE payment to the buyer's wallet, `customerId` = STRONG match else the order's phone = WEAK, no wallet user → card, marketplace / split refused), `RefundToWalletEligibility` (`…/eligibility`, read-only, no key; `customerId`, `programId` → `eligible`, `matchedBy`, `matchStrength`, `maskedTarget`, `defaultDestination` `CARD`, `reason`) |
 | `Payments` methods | `DirectMethodPayment`, `ConfirmPaymentAction`, `ResendPaymentAction` |
 | `Payments` promissory notes | `GetPromissoryNotes`, `CancelPromissoryNotes`, `DownloadPromissoryNoteDocument` |
 | `Payments` bank transfer | `ListBankTransferExceptions`, `AcceptBankTransferException`, `MarkBankTransferExceptionRefunded` |
@@ -277,6 +278,41 @@ done, err := client.Wallet.Transfers.CompleteW2W(ctx, operationID, map[string]an
 ```
 
 Requests and filters are maps checked against `WalletRoutes()` (the same route table as the other Lunixi SDKs) before sending: an unknown field, a missing required field, an amount that is not minor-unit digit text (`"12550"`), a bad row in `ImportEmployees` / `OffboardEmployees` / bulk payout `items`, or a missing `Idempotency-Key` on a route that requires it returns `ErrConfiguration`. Wallet keys are 1–128 printable ASCII characters. `Topups.StartCard` requires `buyer` and `billingAddress` with the order details fields (`shippingAddress` optional). `Complete…` calls put `operationId` into the body themselves. `QR.Image` returns the SVG or PNG in `Response.Bytes`. Lists return `CursorPage`; `Iterate` follows the cursor.
+
+### Wallet customer session and portal
+
+An end user created with `customerContact: {email}` (with `externalCustomerId` and `accountType` PERSONAL) can be signed in by your server without a wallet password on first activation; the code goes to the pinned contact over the channel the platform picks.
+
+```go
+started, err := client.Wallet.CustomerSessions.Start(ctx, map[string]any{
+    "programId": programID, "externalCustomerId": "customer-1", "clientInstanceId": installationID,
+    "clientLabel": "Mağaza: example.com", "locale": "tr",
+}, startKey, lunixi.WalletCustomerSessionOptions{EndUserIP: customerIP})
+issued, err := client.Wallet.CustomerSessions.Complete(ctx, map[string]any{
+    "programId": programID, "externalCustomerId": "customer-1", "clientInstanceId": installationID,
+    "challengeId": challengeID, "code": code, "newPassword": newPassword,
+}, "")
+
+portal, err := client.Wallet.Portal(lunixi.WalletPortalConfig{CustomerKey: programID + ":customer-1", TokenStore: store}) // your encrypted store
+_, err = portal.SaveSession(ctx, issued)
+balances, err := portal.GetBalances(ctx)
+```
+
+The five customer session calls are sent once (no retry after a transport error or a 5xx; a 401 is never answered by sending again). Portal calls (`WalletPortalRoutes()`) carry `Authorization: Bearer <accessToken>` and the signature of the same key; the token is refreshed before it expires and after a 401 `AUTH_CUSTOMER_SESSION_INVALID`, one refresh at a time per customer (implement `WalletCustomerTokenLocker` when several processes share the store). A `*WalletCustomerSessionError` with `SessionEnded` means the stored tokens are deleted and the customer has to start a new session; `errors.Is(err, lunixi.ErrWalletCustomerSessionBinding)` keeps them. `Revoke` ends this installation's access (not on logout; use `ForgetSession` for that).
+
+The customer can change the wallet's e-mail address (where the codes go) with the wallet password and a code to each address; completion ends the customer's sessions (the stored tokens are deleted, the customer signs in again). Set `EndUserIP` when you create the portal client for a request: it is sent on every portal call as `X-Lunixi-End-User-Ip` (a signal for 3-D Secure and fraud checks, not signed).
+
+```go
+portal, err := client.Wallet.Portal(lunixi.WalletPortalConfig{CustomerKey: customerKey, TokenStore: store, EndUserIP: clientIP})
+change, err := portal.StartEmailChange(ctx, map[string]any{"newEmail": newEmail, "password": password, "locale": "tr"},
+    "email-change-"+userID+"-"+attempt) // required, 16-64 of [A-Za-z0-9_-]
+// changeID from change; a code went to the current address
+_, err = portal.VerifyCurrentEmailChange(ctx, changeID, map[string]any{"code": currentCode})
+done, err := portal.CompleteEmailChange(ctx, changeID, map[string]any{"code": newCode}) // code sent to the new address
+// done.reauthRequired == true -> HasSession is false; start a new session
+```
+
+`ResendEmailChange(ctx, changeID, nil)` sends the current phase's code again and `GetEmailChange(ctx, changeID)` reads the request. Only the session that started the change can continue it.
 
 ## Bank accounts, transfers and currency exchange
 

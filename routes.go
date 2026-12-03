@@ -38,6 +38,9 @@ import (
 // may be sent (IdempotencyKey: it must be). Free: the body is an object the
 // gateway validates, without a field list. OptionalBody: an empty body is
 // sent as no body. AnyQuery: any scalar filter is accepted.
+//
+// RequiredQuery names the query parameters the gateway requires (the wallet
+// customer session revoke and the wallet portal loyalty reads).
 type Route struct {
 	Method         string
 	Path           string
@@ -56,6 +59,7 @@ type Route struct {
 	Free                   bool
 	OptionalBody           bool
 	AnyQuery               bool
+	RequiredQuery          []string
 }
 
 // KeyRule is the route's Idempotency-Key rule: "required", "optional" or
@@ -78,6 +82,7 @@ func (r Route) clone() Route {
 	r.Optional = slices.Clone(r.Optional)
 	r.AnyOf = slices.Clone(r.AnyOf)
 	r.Query = slices.Clone(r.Query)
+	r.RequiredQuery = slices.Clone(r.RequiredQuery)
 	return r
 }
 

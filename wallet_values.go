@@ -2,6 +2,7 @@ package lunixi
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -86,7 +87,9 @@ var walletRoutes = map[string]Route{
 	"setCollectionAnchor": {Method: "PUT", Path: "/api/v1/wallet/programs/:programId/collection-anchor", Optional: []string{"collectionEndUserId", "reason", "expectedVersion"}},
 
 	// End users
-	"createEndUser":          {Method: "POST", Path: "/api/v1/wallet/end-users", IdempotencyKey: true, Required: []string{"programId", "accountType", "phone"}, Optional: []string{"externalCustomerId", "kycRef", "kycLevelCache", "displayName", "corporateAccountId", "defaultCurrency"}},
+	// customerContact {email} pins the code address of the customer session
+	// (requires externalCustomerId and accountType PERSONAL).
+	"createEndUser":          {Method: "POST", Path: "/api/v1/wallet/end-users", IdempotencyKey: true, Required: []string{"programId", "accountType", "phone"}, Optional: []string{"externalCustomerId", "kycRef", "kycLevelCache", "displayName", "corporateAccountId", "defaultCurrency", "customerContact"}},
 	"listEndUsers":           {Method: "GET", Path: "/api/v1/wallet/end-users", Query: []string{"programId", "accountType", "status", "corporateAccountId", "merchantCategoryState", "limit", "cursor"}},
 	"getEndUserByExternalId": {Method: "GET", Path: "/api/v1/wallet/end-users/by-external/:externalCustomerId", Query: []string{"programId"}},
 	"getEndUser":             {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId"},
@@ -167,6 +170,270 @@ var walletRoutes = map[string]Route{
 	"rejectBulkPayout":      {Method: "POST", Path: "/api/v1/wallet/bulk-payouts/:batchId/reject", Optional: []string{"reason"}},
 	"processBulkPayout":     {Method: "POST", Path: "/api/v1/wallet/bulk-payouts/:batchId/process"},
 	"retryFailedBulkPayout": {Method: "POST", Path: "/api/v1/wallet/bulk-payouts/:batchId/retry-failed"},
+
+	// Merchant-vouched customer session (permission
+	// wallet:customer-session:create). No end-user id, identity id, tenant,
+	// channel or shop name in the body (400). password on start: required
+	// when the customer is ACTIVE (signing in again, or an enrollment
+	// answered LINKED_EXISTING); refused while PENDING_ACTIVATION.
+	// newPassword on complete: required on first activation
+	// (passwordSetupRequired in the start answer).
+	"startCustomerSession":    {Method: "POST", Path: "/api/v1/wallet/customer-sessions", IdempotencyKey: true, Required: []string{"programId", "externalCustomerId", "clientInstanceId", "clientLabel", "locale"}, Optional: []string{"password"}},
+	"resendCustomerSession":   {Method: "POST", Path: "/api/v1/wallet/customer-sessions/resend", OptionalIdempotencyKey: true, Required: []string{"programId", "externalCustomerId", "clientInstanceId", "challengeId"}, Optional: []string{"locale"}},
+	"completeCustomerSession": {Method: "POST", Path: "/api/v1/wallet/customer-sessions/complete", OptionalIdempotencyKey: true, Required: []string{"programId", "externalCustomerId", "clientInstanceId", "challengeId", "code"}, Optional: []string{"newPassword", "locale"}},
+	"refreshCustomerSession":  {Method: "POST", Path: "/api/v1/wallet/customer-sessions/refresh", Required: []string{"refreshToken"}},
+	"revokeCustomerSession":   {Method: "DELETE", Path: "/api/v1/wallet/customer-sessions", Query: []string{"programId", "externalCustomerId", "clientInstanceId", "reason"}, RequiredQuery: []string{"programId", "externalCustomerId", "clientInstanceId"}},
+}
+
+// Reason of a customer session revoke (WalletCustomerSessions.Revoke).
+const (
+	WalletCustomerSessionRevokeReasonUserDeleted        = "USER_DELETED"
+	WalletCustomerSessionRevokeReasonWalletDetached     = "WALLET_DETACHED"
+	WalletCustomerSessionRevokeReasonCredentialsChanged = "CREDENTIALS_CHANGED"
+)
+
+// Where the customer session code was sent (deliveryChannel; information
+// only, the merchant does not choose it).
+const (
+	WalletCustomerSessionDeliveryChannelEmail = "EMAIL"
+	WalletCustomerSessionDeliveryChannelSMS   = "SMS"
+)
+
+// otpPurpose of a customer session start: MERCHANT_LOGIN is the first
+// activation; LOGIN and DEVICE_VERIFY an active customer signing in again.
+const (
+	WalletCustomerSessionOtpPurposeMerchantLogin = "MERCHANT_LOGIN"
+	WalletCustomerSessionOtpPurposeLogin         = "LOGIN"
+	WalletCustomerSessionOtpPurposeDeviceVerify  = "DEVICE_VERIFY"
+)
+
+// enrollment.status of a create-end-user answer that carried
+// customerContact.
+const (
+	WalletCustomerEnrollmentStatusCreated         = "CREATED"
+	WalletCustomerEnrollmentStatusAlreadyEnrolled = "ALREADY_ENROLLED"
+	WalletCustomerEnrollmentStatusLinkedExisting  = "LINKED_EXISTING"
+)
+
+// enrollment.identityStatus of a create-end-user answer.
+const (
+	WalletCustomerIdentityStatusPendingActivation = "PENDING_ACTIVATION"
+	WalletCustomerIdentityStatusActive            = "ACTIVE"
+)
+
+// enrollment.attachStatus of a create-end-user answer.
+const (
+	WalletCustomerAttachStatusAttached        = "ATTACHED"
+	WalletCustomerAttachStatusAlreadyAttached = "ALREADY_ATTACHED"
+)
+
+// Error codes of the customer session routes and of the portal calls made
+// with its tokens: only the codes the gateway returns. A missing key
+// permission is always 403 auth.permission.forbidden on these routes, never
+// WALLET_INSUFFICIENT_SCOPE.
+const (
+	WalletCustomerSessionCodePermissionForbidden = "auth.permission.forbidden"
+	WalletCustomerSessionCodeRateLimitExceeded   = "RATE_LIMIT_EXCEEDED"
+	// Wallet side
+	WalletCustomerSessionCodeNotFound              = "WALLET_NOT_FOUND"
+	WalletCustomerSessionCodeContactPinned         = "WALLET_CUSTOMER_CONTACT_PINNED"
+	WalletCustomerSessionCodeContactConflict       = "WALLET_CUSTOMER_CONTACT_CONFLICT"
+	WalletCustomerSessionCodeEndUserAttachMismatch = "WALLET_ENDUSER_ATTACH_MISMATCH"
+	WalletCustomerSessionCodeAttachUnconfirmed     = "WALLET_CUSTOMER_ATTACH_UNCONFIRMED"
+	WalletCustomerSessionCodeNotEnrolled           = "WALLET_CUSTOMER_NOT_ENROLLED"
+	WalletCustomerSessionCodeStateInvalid          = "WALLET_STATE_INVALID"
+	WalletCustomerSessionCodeStoreNameUnavailable  = "WALLET_STORE_NAME_UNAVAILABLE"
+	WalletCustomerSessionCodeSessionNotIssued      = "WALLET_CUSTOMER_SESSION_NOT_ISSUED"
+	WalletCustomerSessionCodeRevokeIncomplete      = "WALLET_CUSTOMER_REVOKE_INCOMPLETE"
+	// Session tokens (refresh and portal)
+	WalletCustomerSessionCodeSessionBindingMismatch = "AUTH_SESSION_BINDING_MISMATCH"
+	WalletCustomerSessionCodeSessionBindingRequired = "AUTH_SESSION_BINDING_REQUIRED"
+	WalletCustomerSessionCodeRefreshReused          = "AUTH_REFRESH_REUSED"
+	WalletCustomerSessionCodeRefreshInvalid         = "AUTH_REFRESH_INVALID"
+	WalletCustomerSessionCodeRefreshInProgress      = "AUTH_REFRESH_IN_PROGRESS"
+	WalletCustomerSessionCodeSessionExpired         = "AUTH_SESSION_EXPIRED"
+	WalletCustomerSessionCodeCustomerSessionInvalid = "AUTH_CUSTOMER_SESSION_INVALID"
+	WalletCustomerSessionCodeCustomerReauthRequired = "AUTH_CUSTOMER_REAUTH_REQUIRED"
+	WalletCustomerSessionCodeDeviceReverifyRequired = "AUTH_DEVICE_REVERIFY_REQUIRED"
+	// Customer authentication
+	WalletCustomerSessionCodeMerchantSessionInputInvalid        = "AUTH_MERCHANT_SESSION_INPUT_INVALID"
+	WalletCustomerSessionCodeMerchantSessionUnavailable         = "AUTH_MERCHANT_SESSION_UNAVAILABLE"
+	WalletCustomerSessionCodeMerchantSessionRateLimited         = "AUTH_MERCHANT_SESSION_RATE_LIMITED"
+	WalletCustomerSessionCodeMerchantSessionPasswordNotExpected = "AUTH_MERCHANT_SESSION_PASSWORD_NOT_EXPECTED"
+	WalletCustomerSessionCodeMerchantRevokeReasonInvalid        = "AUTH_MERCHANT_REVOKE_REASON_INVALID"
+	WalletCustomerSessionCodeCustomerPhoneInvalid               = "AUTH_CUSTOMER_PHONE_INVALID"
+	WalletCustomerSessionCodeCustomerEmailRequired              = "AUTH_CUSTOMER_EMAIL_REQUIRED"
+	WalletCustomerSessionCodeCustomerPasswordRequired           = "AUTH_CUSTOMER_PASSWORD_REQUIRED"
+	WalletCustomerSessionCodeCustomerPasswordExpired            = "AUTH_CUSTOMER_PASSWORD_EXPIRED"
+	WalletCustomerSessionCodeCustomerOtpDestinationNotVerified  = "AUTH_CUSTOMER_OTP_DESTINATION_NOT_VERIFIED"
+	WalletCustomerSessionCodeInvalidCredentials                 = "AUTH_INVALID_CREDENTIALS"
+	WalletCustomerSessionCodeCredentialBindingMismatch          = "AUTH_CREDENTIAL_BINDING_MISMATCH"
+	WalletCustomerSessionCodeAccountNotActive                   = "AUTH_ACCOUNT_NOT_ACTIVE"
+	WalletCustomerSessionCodeAccountLocked                      = "AUTH_ACCOUNT_LOCKED"
+	WalletCustomerSessionCodeContactSyncPending                 = "AUTH_CONTACT_SYNC_PENDING"
+	WalletCustomerSessionCodeOtpInvalid                         = "AUTH_OTP_INVALID"
+	WalletCustomerSessionCodeOtpInvalidInput                    = "AUTH_OTP_INVALID_INPUT"
+	WalletCustomerSessionCodeOtpVerifyFailed                    = "AUTH_OTP_VERIFY_FAILED"
+	WalletCustomerSessionCodeOtpExpired                         = "AUTH_OTP_EXPIRED"
+	WalletCustomerSessionCodeOtpNotPending                      = "AUTH_OTP_NOT_PENDING"
+	WalletCustomerSessionCodeOtpFreshStartRequired              = "AUTH_OTP_FRESH_START_REQUIRED"
+	WalletCustomerSessionCodeOtpResendThrottled                 = "AUTH_OTP_RESEND_THROTTLED"
+	WalletCustomerSessionCodeOtpAccountLocked                   = "AUTH_OTP_ACCOUNT_LOCKED"
+	WalletCustomerSessionCodeOtpAccountUnavailable              = "AUTH_OTP_ACCOUNT_UNAVAILABLE"
+	WalletCustomerSessionCodeOtpDeviceUnavailable               = "AUTH_OTP_DEVICE_UNAVAILABLE"
+	WalletCustomerSessionCodeOtpChannelUnavailable              = "AUTH_OTP_CHANNEL_UNAVAILABLE"
+	WalletCustomerSessionCodeServiceUnavailable                 = "AUTH_SERVICE_UNAVAILABLE"
+	WalletCustomerSessionCodeInternalError                      = "AUTH_INTERNAL_ERROR"
+	// 502: the auth service answered a code outside the contract (customer
+	// session routes only; no details). Not retried by the SDK; send the
+	// unchanged request again later.
+	WalletCustomerSessionCodeUpstreamError = "AUTH_UPSTREAM_ERROR"
+	// Phone verification (portal me/phone-verification/*)
+	WalletCustomerSessionCodeContactChangeInProgress         = "AUTH_CONTACT_CHANGE_IN_PROGRESS"
+	WalletCustomerSessionCodeCustomerIdentityNotFound        = "AUTH_CUSTOMER_IDENTITY_NOT_FOUND"
+	WalletCustomerSessionCodePhoneVerificationBindingInvalid = "AUTH_CUSTOMER_PHONE_VERIFICATION_BINDING_INVALID"
+	WalletCustomerSessionCodePhoneVerificationRejected       = "AUTH_CUSTOMER_PHONE_VERIFICATION_REJECTED"
+	WalletCustomerSessionCodePhoneVerificationUnavailable    = "AUTH_CUSTOMER_PHONE_VERIFICATION_UNAVAILABLE"
+)
+
+// walletCustomerPasswordPolicyCodes are the 422 password policy refusals of
+// a customer session complete (newPassword). The code is not consumed: ask
+// for another password and complete again with the same code.
+var walletCustomerPasswordPolicyCodes = []string{
+	"AUTH_CUSTOMER_PASSWORD_TOO_SHORT",
+	"AUTH_CUSTOMER_PASSWORD_TOO_LONG",
+	"AUTH_CUSTOMER_PASSWORD_SEQUENTIAL",
+	"AUTH_CUSTOMER_PASSWORD_REPEATED",
+	"AUTH_CUSTOMER_PASSWORD_DATE_PATTERN",
+	"AUTH_CUSTOMER_PASSWORD_CONTAINS_PHONE",
+	"AUTH_CUSTOMER_PASSWORD_TOO_COMMON",
+	"AUTH_CUSTOMER_PASSWORD_INVALID",
+	"AUTH_CUSTOMER_PASSWORD_REUSED",
+}
+
+// Field formats of the customer session routes, checked before sending.
+const (
+	// WalletClientInstanceIDPattern: the plugin installation id (one per
+	// installation, stable); the customer's MERCHANT device is derived from
+	// it.
+	WalletClientInstanceIDPattern = `^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$`
+	// WalletClientLabelPattern: the device name the customer sees ("Mağaza:
+	// example.com"), 2–64 characters, starting with a letter or digit, no
+	// < > { } " and no line break (trimmed before the check). It is not a
+	// trust source; the shop name in the message is your registered
+	// organization name.
+	WalletClientLabelPattern = `^[\p{L}\p{N}][^<>{}"\r\n\x00-\x1f\x7f]{1,63}$`
+	// WalletLocalePattern: the language of the code message.
+	WalletLocalePattern = `^[a-z]{2,3}(-[A-Za-z]{2,4})?$`
+	// WalletSessionCodePattern: the code the customer received, as text.
+	WalletSessionCodePattern = `^\d{4,10}$`
+	// WalletCustomerContactEmailMax is the longest customerContact.email.
+	WalletCustomerContactEmailMax = 160
+)
+
+var (
+	walletUUIDPattern           = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	walletClientInstanceIDRegex = regexp.MustCompile(WalletClientInstanceIDPattern)
+	walletClientLabelRegex      = regexp.MustCompile(WalletClientLabelPattern)
+	walletLocaleRegex           = regexp.MustCompile(WalletLocalePattern)
+	walletSessionCodeRegex      = regexp.MustCompile(WalletSessionCodePattern)
+	walletRefreshTokenRegex     = regexp.MustCompile(`^at_custr_`)
+	walletContactEmailRegex     = regexp.MustCompile(`^[^\s\p{Z}@]+@[^\s\p{Z}@]+\.[^\s\p{Z}@]+$`)
+)
+
+// walletCustomerContactFields: customerContact of createEndUser carries the
+// code address only.
+var walletCustomerContactFields = []string{"email"}
+
+// walletCustomerSessionRules are the per-field checks of the customer
+// session routes (the gateway DTO rules), applied to the fields present.
+var walletCustomerSessionRules = map[string]fieldRule{
+	"programId":          {pattern: walletUUIDPattern},
+	"externalCustomerId": {trim: true, min: 1, max: 128},
+	"clientInstanceId":   {pattern: walletClientInstanceIDRegex},
+	"clientLabel":        {trim: true, pattern: walletClientLabelRegex},
+	"locale":             {pattern: walletLocaleRegex},
+	"password":           {min: 1, max: 256},
+	"challengeId":        {pattern: walletUUIDPattern},
+	"code":               {pattern: walletSessionCodeRegex},
+	"newPassword":        {min: 8, max: 256},
+	"refreshToken":       {pattern: walletRefreshTokenRegex, max: 200},
+	"reason":             {oneOf: WalletCustomerSessionRevokeReasons()},
+}
+
+// walletRouteRules: the routes whose fields carry value checks.
+var walletRouteRules = map[string]map[string]fieldRule{
+	"startCustomerSession":    walletCustomerSessionRules,
+	"resendCustomerSession":   walletCustomerSessionRules,
+	"completeCustomerSession": walletCustomerSessionRules,
+	"refreshCustomerSession":  walletCustomerSessionRules,
+	"revokeCustomerSession":   walletCustomerSessionRules,
+}
+
+// WalletCustomerSessionRevokeReasons lists the revoke reasons in wire order.
+func WalletCustomerSessionRevokeReasons() []string {
+	return []string{WalletCustomerSessionRevokeReasonUserDeleted, WalletCustomerSessionRevokeReasonWalletDetached, WalletCustomerSessionRevokeReasonCredentialsChanged}
+}
+
+// WalletCustomerSessionDeliveryChannels lists the code delivery channels.
+func WalletCustomerSessionDeliveryChannels() []string {
+	return []string{WalletCustomerSessionDeliveryChannelEmail, WalletCustomerSessionDeliveryChannelSMS}
+}
+
+// WalletCustomerSessionOtpPurposes lists the otpPurpose values.
+func WalletCustomerSessionOtpPurposes() []string {
+	return []string{WalletCustomerSessionOtpPurposeMerchantLogin, WalletCustomerSessionOtpPurposeLogin, WalletCustomerSessionOtpPurposeDeviceVerify}
+}
+
+// WalletCustomerEnrollmentStatuses lists the enrollment statuses.
+func WalletCustomerEnrollmentStatuses() []string {
+	return []string{WalletCustomerEnrollmentStatusCreated, WalletCustomerEnrollmentStatusAlreadyEnrolled, WalletCustomerEnrollmentStatusLinkedExisting}
+}
+
+// WalletCustomerIdentityStatuses lists the identity statuses.
+func WalletCustomerIdentityStatuses() []string {
+	return []string{WalletCustomerIdentityStatusPendingActivation, WalletCustomerIdentityStatusActive}
+}
+
+// WalletCustomerAttachStatuses lists the attach statuses.
+func WalletCustomerAttachStatuses() []string {
+	return []string{WalletCustomerAttachStatusAttached, WalletCustomerAttachStatusAlreadyAttached}
+}
+
+// WalletCustomerPasswordPolicyCodes lists the 422 password policy codes of
+// a customer session complete.
+func WalletCustomerPasswordPolicyCodes() []string {
+	return slices.Clone(walletCustomerPasswordPolicyCodes)
+}
+
+// WalletCustomerSessionErrorCodes lists every WalletCustomerSessionCode…
+// constant (the codes the gateway returns on these routes).
+func WalletCustomerSessionErrorCodes() []string {
+	return []string{
+		WalletCustomerSessionCodePermissionForbidden, WalletCustomerSessionCodeRateLimitExceeded,
+		WalletCustomerSessionCodeNotFound, WalletCustomerSessionCodeContactPinned, WalletCustomerSessionCodeContactConflict,
+		WalletCustomerSessionCodeEndUserAttachMismatch, WalletCustomerSessionCodeAttachUnconfirmed, WalletCustomerSessionCodeNotEnrolled,
+		WalletCustomerSessionCodeStateInvalid, WalletCustomerSessionCodeStoreNameUnavailable, WalletCustomerSessionCodeSessionNotIssued,
+		WalletCustomerSessionCodeRevokeIncomplete,
+		WalletCustomerSessionCodeSessionBindingMismatch, WalletCustomerSessionCodeSessionBindingRequired, WalletCustomerSessionCodeRefreshReused,
+		WalletCustomerSessionCodeRefreshInvalid, WalletCustomerSessionCodeRefreshInProgress, WalletCustomerSessionCodeSessionExpired,
+		WalletCustomerSessionCodeCustomerSessionInvalid, WalletCustomerSessionCodeCustomerReauthRequired, WalletCustomerSessionCodeDeviceReverifyRequired,
+		WalletCustomerSessionCodeMerchantSessionInputInvalid, WalletCustomerSessionCodeMerchantSessionUnavailable,
+		WalletCustomerSessionCodeMerchantSessionRateLimited, WalletCustomerSessionCodeMerchantSessionPasswordNotExpected,
+		WalletCustomerSessionCodeMerchantRevokeReasonInvalid, WalletCustomerSessionCodeCustomerPhoneInvalid,
+		WalletCustomerSessionCodeCustomerEmailRequired, WalletCustomerSessionCodeCustomerPasswordRequired,
+		WalletCustomerSessionCodeCustomerPasswordExpired, WalletCustomerSessionCodeCustomerOtpDestinationNotVerified,
+		WalletCustomerSessionCodeInvalidCredentials, WalletCustomerSessionCodeCredentialBindingMismatch, WalletCustomerSessionCodeAccountNotActive,
+		WalletCustomerSessionCodeAccountLocked, WalletCustomerSessionCodeContactSyncPending, WalletCustomerSessionCodeOtpInvalid,
+		WalletCustomerSessionCodeOtpInvalidInput, WalletCustomerSessionCodeOtpVerifyFailed, WalletCustomerSessionCodeOtpExpired,
+		WalletCustomerSessionCodeOtpNotPending, WalletCustomerSessionCodeOtpFreshStartRequired, WalletCustomerSessionCodeOtpResendThrottled,
+		WalletCustomerSessionCodeOtpAccountLocked, WalletCustomerSessionCodeOtpAccountUnavailable, WalletCustomerSessionCodeOtpDeviceUnavailable,
+		WalletCustomerSessionCodeOtpChannelUnavailable, WalletCustomerSessionCodeServiceUnavailable, WalletCustomerSessionCodeInternalError,
+		WalletCustomerSessionCodeUpstreamError,
+		WalletCustomerSessionCodeContactChangeInProgress, WalletCustomerSessionCodeCustomerIdentityNotFound,
+		WalletCustomerSessionCodePhoneVerificationBindingInvalid, WalletCustomerSessionCodePhoneVerificationRejected,
+		WalletCustomerSessionCodePhoneVerificationUnavailable,
+	}
 }
 
 // walletNestedFields are the fields of the rows / items the gateway

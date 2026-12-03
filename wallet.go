@@ -31,8 +31,14 @@ import (
 // belong to them or the answer is 404 WALLET_NOT_FOUND.
 //
 // Single records are returned as the envelope's data; lists as CursorPage.
+//
+// Customer sessions: CustomerSessions opens a merchant-vouched session for an
+// end user created with customerContact (permission
+// wallet:customer-session:create); Portal then calls the customer's own
+// portal routes with that session.
 type WalletClient struct {
 	client      *Client
+	tokens      *walletCustomerTokens
 	Programs    *WalletPrograms
 	EndUsers    *WalletEndUsers
 	Wallets     *WalletAccounts
@@ -46,6 +52,9 @@ type WalletClient struct {
 	Payments    *WalletPayments
 	QR          *WalletQR
 	BulkPayouts *WalletBulkPayouts
+	// CustomerSessions opens, refreshes and revokes merchant-vouched
+	// customer sessions.
+	CustomerSessions *WalletCustomerSessions
 }
 
 func newWalletClient(c *Client) *WalletClient {
@@ -63,6 +72,10 @@ func newWalletClient(c *Client) *WalletClient {
 	w.Payments = &WalletPayments{wallet: w}
 	w.QR = &WalletQR{wallet: w}
 	w.BulkPayouts = &WalletBulkPayouts{wallet: w}
+	w.CustomerSessions = &WalletCustomerSessions{wallet: w}
+	// One refresher per client: the single-flight lock is per customer
+	// across every portal client this Client hands out.
+	w.tokens = newWalletCustomerTokens(w.CustomerSessions, c.now)
 	return w
 }
 
@@ -93,7 +106,14 @@ type WalletEndUsers struct{ wallet *WalletClient }
 
 // Create creates an end user and their default wallet (programId,
 // accountType, phone, optional externalCustomerId, kycRef, kycLevelCache,
-// displayName, corporateAccountId, defaultCurrency). The key is required.
+// displayName, corporateAccountId, defaultCurrency, customerContact). The key
+// is required.
+//
+// customerContact {email} pins the address the customer session code goes
+// to (it cannot be changed through the API later; another address is 409
+// WALLET_CUSTOMER_CONTACT_PINNED). It requires externalCustomerId and
+// accountType PERSONAL; the answer then adds customerContact and enrollment
+// (WalletCustomerEnrollmentStatus…).
 func (e *WalletEndUsers) Create(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	return e.wallet.data(ctx, "createEndUser", nil, nil, orEmpty(request), idempotencyKey)
 }
@@ -532,6 +552,12 @@ func (w *WalletClient) complete(ctx context.Context, name, operationID string, r
 // call sends one route of WalletRoutes. The body and query are checked
 // against the route before anything leaves the process.
 func (w *WalletClient) call(ctx context.Context, name string, params map[string]string, query, body map[string]any, key string) (*Response, error) {
+	return w.callWith(ctx, name, params, query, body, key, sendOptions{})
+}
+
+// callWith is call with transport options (the customer session routes:
+// no 401 re-authentication, single send, X-Lunixi-End-User-Ip).
+func (w *WalletClient) callWith(ctx context.Context, name string, params map[string]string, query, body map[string]any, key string, opts sendOptions) (*Response, error) {
 	route := walletRoutes[name]
 	path, err := fillRoutePath(route.Path, params)
 	if err != nil {
@@ -539,19 +565,26 @@ func (w *WalletClient) call(ctx context.Context, name string, params map[string]
 	}
 	var values url.Values
 	if query != nil {
-		if values, err = routeQuery(name, route.Query, query); err != nil {
+		filters := query
+		if rules, ok := walletRouteRules[name]; ok || len(route.RequiredQuery) > 0 {
+			if filters, err = checkedQuery(name, route, rules, query); err != nil {
+				return nil, err
+			}
+		}
+		if values, err = routeQuery(name, route.Query, filters); err != nil {
 			return nil, err
 		}
 	}
 	request := Request{Method: route.Method, Path: path, Query: values}
-	if route.Method != "GET" && (len(route.Required) > 0 || len(route.Optional) > 0) {
+	if route.Method != "GET" && route.Method != "DELETE" && (len(route.Required) > 0 || len(route.Optional) > 0) {
 		payload, err := walletBody(name, route, body)
 		if err != nil {
 			return nil, err
 		}
 		request.Body = payload
 	}
-	if route.IdempotencyKey {
+	switch {
+	case route.IdempotencyKey:
 		if key == "" {
 			return nil, invalid("a stable Idempotency-Key is required for " + name + ". Reuse the same key when retrying the same operation")
 		}
@@ -559,13 +592,18 @@ func (w *WalletClient) call(ctx context.Context, name string, params map[string]
 			return nil, invalid("the wallet Idempotency-Key must be 1–128 printable ASCII characters without spaces")
 		}
 		request.IdempotencyKey = key
-	} else if key != "" {
+	case key != "" && route.OptionalIdempotencyKey:
+		if !validWalletIdempotency(key) {
+			return nil, invalid("the wallet Idempotency-Key must be 1–128 printable ASCII characters without spaces")
+		}
+		request.IdempotencyKey = key
+	case key != "":
 		return nil, invalid(name + " does not take an Idempotency-Key")
 	}
 	if route.Binary {
-		return w.client.do(ctx, request, walletQRImageAccept)
+		opts.accept = walletQRImageAccept
 	}
-	return w.client.Do(ctx, request)
+	return w.client.send(ctx, request, opts)
 }
 
 // walletBody checks a body against its route: nil members are dropped; an
@@ -581,6 +619,11 @@ func walletBody(name string, route Route, body map[string]any) (orderedObject, e
 	if err = checkFieldNames(name, plain, route.Required, route.Optional, presentValue); err != nil {
 		return nil, err
 	}
+	if rules, ok := walletRouteRules[name]; ok {
+		if plain, err = applyFieldRules(name, rules, plain); err != nil {
+			return nil, err
+		}
+	}
 	for _, field := range walletAmountFields {
 		if value, ok := plain[field]; ok {
 			if plain[field], err = walletAmount(name+"."+field, value); err != nil {
@@ -594,6 +637,11 @@ func walletBody(name string, route Route, body map[string]any) (orderedObject, e
 			field = "items"
 		}
 		if plain[field], err = walletRows(name+"."+field, spec, plain[field]); err != nil {
+			return nil, err
+		}
+	}
+	if _, ok := plain["customerContact"]; ok {
+		if plain["customerContact"], err = walletCustomerContact(name, plain); err != nil {
 			return nil, err
 		}
 	}

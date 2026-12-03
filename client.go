@@ -179,6 +179,18 @@ type sendOptions struct {
 	// deleteBody lets a DELETE carry a body (the subscription card
 	// deactivation and portal link revocation reasons).
 	deleteBody bool
+	// bearer is sent as Authorization: Bearer instead of the merchant
+	// access token (the wallet customer session of the portal routes,
+	// /api/portal/v1/wallet/*, which are signed as well). No merchant
+	// token is minted and a 401 is returned to the caller.
+	bearer string
+	// noReauth returns a 401 at once instead of minting a new access token
+	// and sending again (routes where a 401 is a verdict on the request: the
+	// wallet customer session routes, no password replay).
+	noReauth bool
+	// endUserIP is sent as X-Lunixi-End-User-Ip (a signal only; not
+	// signed).
+	endUserIP string
 }
 
 func (c *Client) send(ctx context.Context, in Request, opts sendOptions) (*Response, error) {
@@ -187,8 +199,18 @@ func (c *Client) send(ctx context.Context, in Request, opts sendOptions) (*Respo
 	if method != "GET" && method != "POST" && method != "PUT" && method != "PATCH" && method != "DELETE" {
 		return nil, invalid("HTTP method")
 	}
-	if err := validPath(in.Path); err != nil {
+	if opts.bearer != "" {
+		if err := validWalletPortalPath(in.Path); err != nil {
+			return nil, err
+		}
+		if !safeHeader(opts.bearer, 8192) {
+			return nil, invalid("customer access token")
+		}
+	} else if err := validPath(in.Path); err != nil {
 		return nil, err
+	}
+	if opts.endUserIP != "" && !safeHeader(opts.endUserIP, 64) {
+		return nil, invalid("endUserIp")
 	}
 	if in.IdempotencyKey != "" {
 		if err := validIdempotencyFor(in.Path, in.IdempotencyKey); err != nil {
@@ -236,15 +258,18 @@ func (c *Client) send(ctx context.Context, in Request, opts sendOptions) (*Respo
 	safeRetry := method == "GET" || in.IdempotencyKey != ""
 	refreshed := false
 	for attempt := 0; ; attempt++ {
-		token, e := c.accessToken(ctx)
-		if e != nil {
-			return nil, e
+		token := opts.bearer
+		if token == "" {
+			var e error
+			if token, e = c.accessToken(ctx); e != nil {
+				return nil, e
+			}
 		}
-		r, e := c.exchange(ctx, method, path, body, in.IdempotencyKey, in.ActorID, token, binaryAccept, !opts.unsigned)
+		r, e := c.exchange(ctx, method, path, body, in.IdempotencyKey, in.ActorID, token, binaryAccept, !opts.unsigned, opts.endUserIP)
 		if e == nil && r.StatusCode >= 200 && r.StatusCode < 300 {
 			return r, nil
 		}
-		if e == nil && r.StatusCode == 401 && safeRetry && !refreshed {
+		if e == nil && r.StatusCode == 401 && safeRetry && !refreshed && opts.bearer == "" && !opts.noReauth {
 			c.invalidate(token)
 			refreshed = true
 			// A refreshed authentication retry uses the same body and key.
@@ -273,7 +298,23 @@ func (c *Client) send(ctx context.Context, in Request, opts sendOptions) (*Respo
 }
 
 func validPath(path string) error {
-	if !(strings.HasPrefix(path, "/api/v1/") || strings.HasPrefix(path, subscriptionPortalPanelBase+"/")) || len(path) > 4096 || strings.ContainsAny(path, "%?#\\\r\n\t") || strings.Contains(path, "//") || (path == "/api/v1/auth" || strings.HasPrefix(path, "/api/v1/auth/")) {
+	if !(strings.HasPrefix(path, "/api/v1/") || strings.HasPrefix(path, subscriptionPortalPanelBase+"/")) || (path == "/api/v1/auth" || strings.HasPrefix(path, "/api/v1/auth/")) {
+		return invalid("merchant API path")
+	}
+	return validPathShape(path)
+}
+
+// validWalletPortalPath: a wallet portal route (/api/portal/v1/wallet/*),
+// sent only with a customer session token.
+func validWalletPortalPath(path string) error {
+	if !walletPortalRoute(path) {
+		return invalid("wallet portal path")
+	}
+	return validPathShape(path)
+}
+
+func validPathShape(path string) error {
+	if len(path) > 4096 || strings.ContainsAny(path, "%?#\\\r\n\t") || strings.Contains(path, "//") {
 		return invalid("merchant API path")
 	}
 	for _, segment := range strings.Split(path, "/") {
@@ -308,7 +349,7 @@ func validIdempotencyFor(path, key string) error {
 		}
 		return nil
 	}
-	if walletRoute(path) {
+	if walletRoute(path) || walletPortalRoute(path) {
 		if !validWalletIdempotency(key) {
 			return invalid("IdempotencyKey must be 1–128 printable ASCII characters without spaces for the wallet")
 		}
@@ -341,7 +382,7 @@ func validIdempotencyFor(path, key string) error {
 // exchange sends one HTTP request. signed adds the per-request Ed25519
 // signature (X-Key-Id, X-Date, X-Nonce, X-Signature and, with a body,
 // Digest); without it only the access token authenticates the call.
-func (c *Client) exchange(ctx context.Context, method, path string, body []byte, idem, actor, token, binaryAccept string, signed bool) (*Response, error) {
+func (c *Client) exchange(ctx context.Context, method, path string, body []byte, idem, actor, token, binaryAccept string, signed bool, endUserIP string) (*Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, invalid("request")
@@ -380,6 +421,9 @@ func (c *Client) exchange(ctx context.Context, method, path string, body []byte,
 	}
 	if actor != "" {
 		req.Header.Set("X-Actor-Id", actor)
+	}
+	if endUserIP != "" {
+		req.Header.Set("X-Lunixi-End-User-Ip", endUserIP)
 	}
 	response, err := c.http.Do(req)
 	if err != nil {
@@ -464,7 +508,7 @@ func (c *Client) accessToken(ctx context.Context) (string, error) {
 	if token != "" && c.now().Before(expiry) {
 		return token, nil
 	}
-	r, err := c.exchange(ctx, "POST", "/api/v1/auth/token", nil, "", "", "", "", true)
+	r, err := c.exchange(ctx, "POST", "/api/v1/auth/token", nil, "", "", "", "", true, "")
 	if err != nil {
 		return "", err
 	}
