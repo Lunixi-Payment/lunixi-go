@@ -20,7 +20,7 @@ func TestSubscriptionRoutesAreBearerOnly(t *testing.T) {
 	if SubscriptionRoutes()["create"].KeyRule() != "required" {
 		t.Fatal("create must require a key")
 	}
-	if len(SubscriptionEventTypes()) != 23 || !IsSubscriptionActive(SubscriptionStatusPastDue) || IsSubscriptionActive(SubscriptionStatusPaused) || !IsSubscriptionTerminal(SubscriptionStatusCanceled) {
+	if len(SubscriptionEventTypes()) != 24 || !IsSubscriptionActive(SubscriptionStatusPastDue) || IsSubscriptionActive(SubscriptionStatusPaused) || !IsSubscriptionTerminal(SubscriptionStatusCanceled) {
 		t.Fatal("subscription values")
 	}
 }

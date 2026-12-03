@@ -12,7 +12,15 @@ const FraudEventBatchLimit = 500
 
 // FraudClient exposes transaction evaluation and event ingestion. Results
 // remain gateway decisions; callers must enforce their own business policy.
-type FraudClient struct{ client *Client }
+type FraudClient struct {
+	client *Client
+	// UkClaims records UK APP reimbursement claims.
+	UkClaims *FraudUkClaimsClient
+}
+
+func newFraudClient(c *Client) *FraudClient {
+	return &FraudClient{client: c, UkClaims: &FraudUkClaimsClient{client: c}}
+}
 
 var fraudFields = map[string]bool{
 	"integrationMode": true, "productContext": true, "transactionRef": true, "channel": true, "surface": true, "stage": true, "operationKind": true, "authModeRequested": true, "authModeApplied": true, "subMerchantRef": true, "subjectType": true, "subjectId": true, "paymentRail": true, "transferDirection": true, "merchantGroupIds": true, "paymentId": true, "payment": true, "bankTransfer": true, "cryptoTransfer": true, "walletOperation": true, "billPayment": true, "loanApplication": true, "payout": true, "customer": true, "device": true, "session": true, "merchant": true, "mobileApp": true, "telemetry": true, "metadata": true, "identitySnapshot": true, "identityAssertion": true,

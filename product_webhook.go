@@ -6,7 +6,8 @@ import (
 	"slices"
 )
 
-// Readers of the bank-account, bank-transfer and insurance webhook data.
+// Readers of the bank-account, bank-transfer, POS account and insurance
+// webhook data.
 // Each takes an event verified by WebhookVerifier (a WebhookEvent can only be
 // built by the verifier), checks the event type from the signed body and
 // decodes data into a typed value. A type outside the product's events, an
@@ -55,6 +56,25 @@ type BankTransferWebhookData struct {
 	CompletedAt        *string `json:"completedAt"`
 	FailedAt           *string `json:"failedAt"`
 	ReturnedAt         *string `json:"returnedAt"`
+}
+
+// BankPosDayClosedData is the data of a bank_pos.day_closed webhook: a POS
+// account's day closed (the bank's end of day was read for the first time).
+type BankPosDayClosedData struct {
+	AcquiringAccountID string `json:"acquiringAccountId"`
+	ConnectionID       string `json:"connectionId"`
+	BankEftCode        string `json:"bankEftCode"`
+	BankName           string `json:"bankName"`
+	MerchantNumber     string `json:"merchantNumber"`
+	// BusinessDate is YYYY-MM-DD, Turkey time.
+	BusinessDate          string `json:"businessDate"`
+	SaleCount             int64  `json:"saleCount"`
+	SaleAmountMinor       string `json:"saleAmountMinor"`
+	RefundCount           int64  `json:"refundCount"`
+	RefundAmountMinor     string `json:"refundAmountMinor"`
+	NetAmountMinor        string `json:"netAmountMinor"`
+	CommissionAmountMinor string `json:"commissionAmountMinor"`
+	Currency              string `json:"currency"`
 }
 
 // InsuranceProvider is the provider behind an insurance quote or order (for
@@ -149,6 +169,25 @@ func ParseBankTransferWebhook(event *WebhookEvent) (*BankTransferWebhookData, er
 	}
 	if err := webhookMinor(data.AmountMinor, "amountMinor"); err != nil {
 		return nil, err
+	}
+	return &data, nil
+}
+
+// ParseBankPosDayClosed reads a verified bank_pos.day_closed event.
+// netAmountMinor may be negative (refunds above sales); the other amounts
+// are non-negative minor-unit text.
+func ParseBankPosDayClosed(event *WebhookEvent) (*BankPosDayClosedData, error) {
+	var data BankPosDayClosedData
+	if err := decodeProductWebhook(event, BankPosEventTypes(), "POS account", &data); err != nil {
+		return nil, err
+	}
+	for field, value := range map[string]string{"saleAmountMinor": data.SaleAmountMinor, "refundAmountMinor": data.RefundAmountMinor, "commissionAmountMinor": data.CommissionAmountMinor} {
+		if err := webhookMinor(value, field); err != nil {
+			return nil, err
+		}
+	}
+	if !validMinor(data.NetAmountMinor, false, true) {
+		return nil, fmt.Errorf("%w: netAmountMinor must be minor-unit text", ErrWebhook)
 	}
 	return &data, nil
 }

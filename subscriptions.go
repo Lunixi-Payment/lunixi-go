@@ -6,6 +6,7 @@ import (
 	"iter"
 	"maps"
 	"strings"
+	"unicode/utf8"
 )
 
 // SubscriptionsClient — subscriptions (/api/v1/subscriptions/*), reached as
@@ -59,9 +60,15 @@ func newSubscriptionsClient(c *Client) *SubscriptionsClient {
 // Create creates a subscription: customerId, planId, optional
 // paymentCardId, paymentMethodId, collectionMethod, priceUpdatePolicy,
 // entitlementPolicy, billingTimezone, startsAt, chargeOnCreate,
-// billingCycleAnchorOverride, skipTrial, metadata. The Idempotency-Key is
+// billingCycleAnchorOverride, skipTrial, metadata, routing. The Idempotency-Key is
 // required (the argument or the request's idempotencyKey; both given, they
 // must agree) and is sent in the header and the body.
+//
+// routing (a RoutingPin or the same JSON object) is stored on the
+// subscription and sent with every period charge and retry. These charges
+// run without the buyer, so there is no 3D Secure step: a STRICT target that
+// cannot charge without 3D Secure answers 422 payment.routing.pin_not_eligible
+// and the charge is not retried daily.
 func (s *SubscriptionsClient) Create(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	body, err := requestObject("create request", request)
 	if err != nil {
@@ -83,6 +90,9 @@ func (s *SubscriptionsClient) Create(ctx context.Context, request map[string]any
 		}
 	}
 	if err = objectMember(body, "metadata"); err != nil {
+		return nil, err
+	}
+	if err = validateRoutingMember(body, "routing", "", ""); err != nil {
 		return nil, err
 	}
 	return s.data(ctx, "create", nil, body, key)
@@ -142,6 +152,31 @@ func (s *SubscriptionsClient) ChangePlan(ctx context.Context, subscriptionID str
 		return nil, err
 	}
 	return s.data(ctx, "changePlan", map[string]string{"subscriptionId": subscriptionID}, body, key)
+}
+
+// UpdateRouting changes the routing pin of the subscription's charges
+// (POST …/subscriptions/{id}/routing). routing nil removes the pin (normal
+// routing); reason (at most 500 characters, "" sends none) goes to the audit
+// trail. The block mark is cleared and an open invoice held by the old pin is
+// charged again in the next retry round. Read the answer with
+// SubscriptionRoutingOf.
+func (s *SubscriptionsClient) UpdateRouting(ctx context.Context, subscriptionID string, routing *RoutingPin, reason string) (json.RawMessage, error) {
+	body := map[string]any{"routing": nil}
+	if routing != nil {
+		if err := routing.validate("routing"); err != nil {
+			return nil, err
+		}
+		body["routing"] = *routing
+	}
+	if utf8.RuneCountInString(reason) > 500 {
+		return nil, invalid("reason must be at most 500 characters")
+	}
+	body = optionalText(body, "reason", reason)
+	r, err := s.call(ctx, "updateRouting", map[string]string{"subscriptionId": subscriptionID}, nil, body, "")
+	if err != nil {
+		return nil, err
+	}
+	return r.Data, nil
 }
 
 // AuditLogs lists the audit trail of a subscription. Filters: limit,
@@ -646,7 +681,11 @@ func (u *SubscriptionUsage) CheckEntitlement(ctx context.Context, check map[stri
 // ── Route invoker ────────────────────────────────────────────────────────
 
 func (s *SubscriptionsClient) call(ctx context.Context, name string, params map[string]string, query, body map[string]any, key string) (*Response, error) {
-	return sendTableRoute(ctx, s.client, subscriptionRoutes, name, tableCall{params: params, query: query, body: body, key: key})
+	call := tableCall{params: params, query: query, body: body, key: key}
+	if name == "updateRouting" {
+		call.nullFields = []string{"routing"}
+	}
+	return sendTableRoute(ctx, s.client, subscriptionRoutes, name, call)
 }
 
 func (s *SubscriptionsClient) data(ctx context.Context, name string, params map[string]string, body map[string]any, key string) (json.RawMessage, error) {

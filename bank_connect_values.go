@@ -2,11 +2,13 @@ package lunixi
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
 // Bank accounts (/api/v1/bank-connect, product BANK_CONNECT): value sets,
-// query filters, the transfer and exchange route table and webhook events.
+// query filters, the transfer, exchange and saved recipient route table, the
+// POS account values and webhook events.
 
 // Status of a bank connection. Data is read only while a connection is
 // ACTIVE or DEGRADED (DEGRADED: the last reads from the bank failed, so the
@@ -63,13 +65,15 @@ const (
 
 // What a bank or a connection offers (capabilities). OUTGOING_TRANSFER and
 // FX_EXCHANGE: the connection can send transfers (BankConnect.Transfers) and
-// exchange currency (BankConnect.FX).
+// exchange currency (BankConnect.FX). POS_ACQUIRING: the bank's merchant
+// (POS) records are read (BankConnect.PosAccounts); it cannot be turned off.
 const (
 	BankCapabilityAccountList      = "ACCOUNT_LIST"
 	BankCapabilityBalance          = "BALANCE"
 	BankCapabilityTransactions     = "TRANSACTIONS"
 	BankCapabilityOutgoingTransfer = "OUTGOING_TRANSFER"
 	BankCapabilityFXExchange       = "FX_EXCHANGE"
+	BankCapabilityPosAcquiring     = "POS_ACQUIRING"
 )
 
 // Answer of RequestSync. QUEUED: the read starts now or is already waiting.
@@ -117,6 +121,37 @@ const (
 	BankTransferRailUnknown   = "UNKNOWN"
 )
 
+// When a previewed transfer arrives (Transfers.Preview): INSTANT (own
+// account, same bank, FAST) or BANK_HOURS (EFT).
+const (
+	BankTransferArrivalInstant   = "INSTANT"
+	BankTransferArrivalBankHours = "BANK_HOURS"
+	BankTransferArrivalUnknown   = "UNKNOWN"
+)
+
+// The receiving bank's FAST status in a route preview; UNKNOWN means EFT is
+// used (safe default).
+const (
+	BankFastStatusActive         = "ACTIVE"
+	BankFastStatusNotParticipant = "NOT_PARTICIPANT"
+	BankFastStatusOutOfService   = "OUT_OF_SERVICE"
+	BankFastStatusUnknown        = "UNKNOWN"
+)
+
+// Machine codes in the notes of Transfers.Preview; they explain why a route
+// was chosen. Treat an unlisted code as informational.
+const (
+	BankTransferPreviewNoteOwnAccountInternal                = "own_account_internal"
+	BankTransferPreviewNoteOwnAccountOtherConnection         = "own_account_other_connection"
+	BankTransferPreviewNoteOwnAccountCurrencyMismatch        = "own_account_currency_mismatch"
+	BankTransferPreviewNoteFastLimitExceeded                 = "fast_limit_exceeded"
+	BankTransferPreviewNoteFastReceiverNotParticipant        = "fast_receiver_not_participant"
+	BankTransferPreviewNoteFastReceiverOutOfService          = "fast_receiver_out_of_service"
+	BankTransferPreviewNoteFastParticipantsUnknown           = "fast_participants_unknown"
+	BankTransferPreviewNoteFastSenderIdentityMissing         = "fast_sender_identity_missing"
+	BankTransferPreviewNoteEftLargeAmountDescriptionRequired = "eft_large_amount_description_required"
+)
+
 // Where a transfer or an exchange order was started.
 const (
 	BankTransferInitiatedViaPanel = "PANEL"
@@ -159,6 +194,59 @@ const (
 // event.
 const BankTransferEventPattern = "bank_transfer.*"
 
+// Type of a POS transaction in the bank's records; the amount is positive,
+// the direction comes from the type.
+const (
+	BankPosTransactionTypeSale            = "SALE"
+	BankPosTransactionTypeInstallmentSale = "INSTALLMENT_SALE"
+	BankPosTransactionTypeRefund          = "REFUND"
+	BankPosTransactionTypeVoid            = "VOID"
+	BankPosTransactionTypePreauthClose    = "PREAUTH_CLOSE"
+	BankPosTransactionTypeBonusSale       = "BONUS_SALE"
+	BankPosTransactionTypeOther           = "OTHER"
+)
+
+// Channel of a POS transaction: CARD_PRESENT, ECOMMERCE, MOTO (mail or
+// telephone order) or UNKNOWN.
+const (
+	BankPosChannelCardPresent = "CARD_PRESENT"
+	BankPosChannelEcommerce   = "ECOMMERCE"
+	BankPosChannelMoto        = "MOTO"
+	BankPosChannelUnknown     = "UNKNOWN"
+)
+
+// Source of a POS transaction row. DAILY: intraday (provisional).
+// END_OF_DAY: the bank's final record. FORWARD: the forward value date list.
+const (
+	BankPosTransactionSourceDaily    = "DAILY"
+	BankPosTransactionSourceEndOfDay = "END_OF_DAY"
+	BankPosTransactionSourceForward  = "FORWARD"
+)
+
+// Status of a POS account or terminal. MISSING: not in the bank's latest
+// list; the record is kept.
+const (
+	BankPosRecordStatusActive  = "ACTIVE"
+	BankPosRecordStatusMissing = "MISSING"
+)
+
+// End-of-day read status of one POS account day (PosAccounts.GetDaySummary).
+const (
+	BankPosDayStatusPending  = "PENDING"
+	BankPosDayStatusComplete = "COMPLETE"
+	BankPosDayStatusFailed   = "FAILED"
+)
+
+// BankPosEventDayClosed: a POS account's day closed — the bank's end of day
+// was read for the first time (once per account and day, usually after
+// 01:30 the next day). Product BANK_CONNECT, same signed envelope as every
+// Lunixi webhook. Read the data with ParseBankPosDayClosed.
+const BankPosEventDayClosed = "bank_pos.day_closed"
+
+// BankPosEventPattern is the subscription pattern of every POS account
+// event.
+const BankPosEventPattern = "bank_pos.*"
+
 // Limits of the bank-connect lists and transfer bodies.
 const (
 	// BankConnectMaxLimit is the largest page (limit 1–100; the gateway's
@@ -180,7 +268,24 @@ const (
 	// BankTransferIBANMax is the longest receiverIban the gateway accepts
 	// (spaces included); the service checks the TR IBAN checksum.
 	BankTransferIBANMax = 42
+	// BankTransferRecipientNicknameMax is the longest saved recipient
+	// nickname (characters).
+	BankTransferRecipientNicknameMax = 64
+	// BankTransferRecipientSearchMax is the longest q of
+	// TransferRecipients.List (characters).
+	BankTransferRecipientSearchMax = 64
+	// BankPosTransactionRangeMaxDays is the widest from … to window of one
+	// POS transaction request.
+	BankPosTransactionRangeMaxDays = 92
 )
+
+// bankTransferReceiverFields: the receiver of a transfer or a preview is
+// exactly one of these fields.
+var bankTransferReceiverFields = []string{"receiverIban", "recipientId", "receiverAccountId"}
+
+// bankPosCardBrandPattern: the cardBrand filter of POS transactions (VISA,
+// MASTERCARD, TROY, AMEX; the gateway accepts 1–16 letters).
+var bankPosCardBrandPattern = regexp.MustCompile(`^[A-Za-z]{1,16}$`)
 
 // bankTransferPaymentPurposePattern: a code from ListPurposes.
 var bankTransferPaymentPurposePattern = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
@@ -199,6 +304,14 @@ var bankConnectFilters = map[string][]string{
 	"listTransactions": {"limit", "cursor", "accountId", "bookedFrom", "bookedTo", "direction", "minAmountMinor", "maxAmountMinor", "canonicalType"},
 }
 
+// bankPosFilters are the query fields each POS account list accepts.
+var bankPosFilters = map[string][]string{
+	"listPosAccounts":     {"limit", "cursor", "connectionId"},
+	"listPosTerminals":    {"limit", "cursor"},
+	"listPosTransactions": {"limit", "cursor", "terminalId", "from", "to", "type", "cardBrand", "minAmountMinor", "maxAmountMinor", "provisional"},
+	"listPosStatement":    {"limit", "cursor", "terminalId", "from", "to"},
+}
+
 // bankTransferRoutes is the single source of method, path, body fields,
 // query fields and the Idempotency-Key rule of BankTransferClient and
 // BankFXClient (the gateway runs with forbidNonWhitelisted: any other field
@@ -206,10 +319,15 @@ var bankConnectFilters = map[string][]string{
 // with an IP allowlist.
 var bankTransferRoutes = map[string]Route{
 	"listTransferPurposes": {Method: "GET", Path: bankConnectBase + "/transfer-purposes", Query: []string{"connectionId"}},
+	"previewTransfer": {
+		Method: "POST", Path: bankConnectBase + "/transfers/preview",
+		Required: []string{"accountId", "amountMinor"},
+		Optional: []string{"receiverIban", "recipientId", "receiverAccountId", "currency"},
+	},
 	"createTransfer": {
 		Method: "POST", Path: bankConnectBase + "/transfers", IdempotencyKey: true,
-		Required: []string{"accountId", "receiverIban", "receiverName", "amountMinor"},
-		Optional: []string{"currency", "paymentPurpose", "description"},
+		Required: []string{"accountId", "amountMinor"},
+		Optional: []string{"receiverIban", "recipientId", "receiverAccountId", "receiverName", "currency", "paymentPurpose", "description", "saveRecipient"},
 	},
 	"listTransfers": {Method: "GET", Path: bankConnectBase + "/transfers", Query: []string{"limit", "cursor", "accountId", "status", "createdFrom", "createdTo"}},
 	"getTransfer":   {Method: "GET", Path: bankConnectBase + "/transfers/:transferId"},
@@ -224,8 +342,19 @@ var bankTransferRoutes = map[string]Route{
 		Required: []string{"quoteId"},
 		Optional: []string{"description"},
 	},
-	"listFxOrders": {Method: "GET", Path: bankConnectBase + "/fx/orders", Query: []string{"limit", "cursor", "status"}},
-	"getFxOrder":   {Method: "GET", Path: bankConnectBase + "/fx/orders/:orderId"},
+	"listFxOrders":           {Method: "GET", Path: bankConnectBase + "/fx/orders", Query: []string{"limit", "cursor", "status"}},
+	"getFxOrder":             {Method: "GET", Path: bankConnectBase + "/fx/orders/:orderId"},
+	"listTransferRecipients": {Method: "GET", Path: bankConnectBase + "/transfer-recipients", Query: []string{"limit", "cursor", "q"}},
+	"createTransferRecipient": {
+		Method: "POST", Path: bankConnectBase + "/transfer-recipients",
+		Required: []string{"iban", "name"},
+		Optional: []string{"nickname"},
+	},
+	"updateTransferRecipient": {
+		Method: "PATCH", Path: bankConnectBase + "/transfer-recipients/:recipientId",
+		Optional: []string{"name", "nickname"},
+	},
+	"deleteTransferRecipient": {Method: "DELETE", Path: bankConnectBase + "/transfer-recipients/:recipientId"},
 }
 
 // BankConnectFilters returns a copy of the query filters each bank-account
@@ -235,6 +364,14 @@ func BankConnectFilters() map[string][]string { return cloneLists(bankConnectFil
 // BankTransferRoutes returns a copy of the transfer and exchange route table
 // (route name → Route), the same table as the other Lunixi SDKs.
 func BankTransferRoutes() map[string]Route { return cloneRoutes(bankTransferRoutes) }
+
+// BankPosFilters returns a copy of the query fields each POS account list
+// accepts (route name → filter names).
+func BankPosFilters() map[string][]string { return cloneLists(bankPosFilters) }
+
+// BankTransferReceiverFields lists the receiver fields of a transfer or a
+// preview; a request carries exactly one of them.
+func BankTransferReceiverFields() []string { return slices.Clone(bankTransferReceiverFields) }
 
 // BankConnectionStatuses lists the connection statuses in wire order.
 func BankConnectionStatuses() []string {
@@ -258,7 +395,7 @@ func BankTransactionTypes() []string {
 
 // BankCapabilities lists the bank and connection capabilities in wire order.
 func BankCapabilities() []string {
-	return []string{BankCapabilityAccountList, BankCapabilityBalance, BankCapabilityTransactions, BankCapabilityOutgoingTransfer, BankCapabilityFXExchange}
+	return []string{BankCapabilityAccountList, BankCapabilityBalance, BankCapabilityTransactions, BankCapabilityOutgoingTransfer, BankCapabilityFXExchange, BankCapabilityPosAcquiring}
 }
 
 // BankTransferStatuses lists the transfer statuses in wire order.
@@ -269,6 +406,47 @@ func BankTransferStatuses() []string {
 // BankTransferRails lists the transfer rails in wire order.
 func BankTransferRails() []string {
 	return []string{BankTransferRailInternal, BankTransferRailIntrabank, BankTransferRailFast, BankTransferRailEft, BankTransferRailUnknown}
+}
+
+// BankTransferArrivals lists the preview arrival values in wire order.
+func BankTransferArrivals() []string {
+	return []string{BankTransferArrivalInstant, BankTransferArrivalBankHours, BankTransferArrivalUnknown}
+}
+
+// BankFastStatuses lists the preview FAST statuses in wire order.
+func BankFastStatuses() []string {
+	return []string{BankFastStatusActive, BankFastStatusNotParticipant, BankFastStatusOutOfService, BankFastStatusUnknown}
+}
+
+// BankTransferPreviewNotes lists the preview note codes in wire order.
+func BankTransferPreviewNotes() []string {
+	return []string{BankTransferPreviewNoteOwnAccountInternal, BankTransferPreviewNoteOwnAccountOtherConnection, BankTransferPreviewNoteOwnAccountCurrencyMismatch, BankTransferPreviewNoteFastLimitExceeded, BankTransferPreviewNoteFastReceiverNotParticipant, BankTransferPreviewNoteFastReceiverOutOfService, BankTransferPreviewNoteFastParticipantsUnknown, BankTransferPreviewNoteFastSenderIdentityMissing, BankTransferPreviewNoteEftLargeAmountDescriptionRequired}
+}
+
+// BankPosTransactionTypes lists the POS transaction types in wire order.
+func BankPosTransactionTypes() []string {
+	return []string{BankPosTransactionTypeSale, BankPosTransactionTypeInstallmentSale, BankPosTransactionTypeRefund, BankPosTransactionTypeVoid, BankPosTransactionTypePreauthClose, BankPosTransactionTypeBonusSale, BankPosTransactionTypeOther}
+}
+
+// BankPosChannels lists the POS transaction channels in wire order.
+func BankPosChannels() []string {
+	return []string{BankPosChannelCardPresent, BankPosChannelEcommerce, BankPosChannelMoto, BankPosChannelUnknown}
+}
+
+// BankPosTransactionSources lists the POS transaction sources in wire order.
+func BankPosTransactionSources() []string {
+	return []string{BankPosTransactionSourceDaily, BankPosTransactionSourceEndOfDay, BankPosTransactionSourceForward}
+}
+
+// BankPosRecordStatuses lists the POS account and terminal statuses in wire
+// order.
+func BankPosRecordStatuses() []string {
+	return []string{BankPosRecordStatusActive, BankPosRecordStatusMissing}
+}
+
+// BankPosDayStatuses lists the POS day statuses in wire order.
+func BankPosDayStatuses() []string {
+	return []string{BankPosDayStatusPending, BankPosDayStatusComplete, BankPosDayStatusFailed}
 }
 
 // BankFXOrderStatuses lists the exchange order statuses in wire order.
@@ -283,6 +461,9 @@ func BankConnectEventTypes() []string { return []string{BankConnectEventTransact
 func BankTransferEventTypes() []string {
 	return []string{BankTransferEventCreated, BankTransferEventCompleted, BankTransferEventFailed, BankTransferEventReturned}
 }
+
+// BankPosEventTypes lists the POS account webhook events.
+func BankPosEventTypes() []string { return []string{BankPosEventDayClosed} }
 
 func bankConnectRoute(path string) bool {
 	return path == bankConnectBase || strings.HasPrefix(path, bankConnectBase+"/")

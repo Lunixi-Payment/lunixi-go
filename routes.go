@@ -39,15 +39,18 @@ import (
 // gateway validates, without a field list. OptionalBody: an empty body is
 // sent as no body. AnyQuery: any scalar filter is accepted.
 type Route struct {
-	Method                 string
-	Path                   string
-	IdempotencyKey         bool
-	Required               []string
-	Optional               []string
-	AnyOf                  []string
-	Query                  []string
-	Binary                 bool
-	Screening              bool
+	Method         string
+	Path           string
+	IdempotencyKey bool
+	Required       []string
+	Optional       []string
+	AnyOf          []string
+	Query          []string
+	Binary         bool
+	Screening      bool
+	// ActorID: the call carries X-Actor-Id, the person in your organization
+	// acting (required with an API key; the sanction bulk screening writes).
+	ActorID                bool
 	StepUp                 bool
 	OptionalIdempotencyKey bool
 	Free                   bool

@@ -19,6 +19,9 @@ import (
 
 var safeCode = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 
+// actorIDPattern is the X-Actor-Id format the gateway accepts.
+var actorIDPattern = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,64}$`)
+
 // Client is safe for concurrent use. Create one client per merchant key.
 type Client struct {
 	baseURL      string
@@ -92,9 +95,9 @@ func New(config Config) (*Client, error) {
 		now = time.Now
 	}
 	c := &Client{baseURL: strings.TrimSuffix(u.String(), "/"), keyID: config.KeyID, key: key, http: &hc, now: now, maxRetries: config.MaxRetries, maxResponse: max, refresh: make(chan struct{}, 1)}
-	c.Payments = &PaymentClient{client: c}
+	c.Payments = &PaymentClient{client: c, Connections: &PaymentConnectionsClient{client: c}}
 	c.PaymentLinks = &PaymentLinkClient{client: c}
-	c.Fraud = &FraudClient{client: c}
+	c.Fraud = newFraudClient(c)
 	c.Reference = &ReferenceClient{client: c}
 	c.PhysicalPos = &PhysicalPosClient{client: c}
 	c.PhysicalPosManagement = &PhysicalPosManagementClient{client: c}
@@ -119,6 +122,10 @@ type Request struct {
 	Query          url.Values
 	Body           any
 	IdempotencyKey string
+	// ActorID is sent as X-Actor-Id: the person in your organization acting,
+	// on endpoints that record a person's action (1–64 characters of
+	// letters, digits and . _ @ + -).
+	ActorID string
 }
 
 // Response preserves the gateway envelope, including pageInfo and pending
@@ -188,6 +195,9 @@ func (c *Client) send(ctx context.Context, in Request, opts sendOptions) (*Respo
 			return nil, err
 		}
 	}
+	if in.ActorID != "" && !actorIDPattern.MatchString(in.ActorID) {
+		return nil, invalid("ActorID (X-Actor-Id) must be 1–64 characters of letters, digits and . _ @ + -")
+	}
 	if (method == "GET" || (method == "DELETE" && !opts.deleteBody)) && in.Body != nil {
 		return nil, invalid("body is not allowed for this method")
 	}
@@ -230,7 +240,7 @@ func (c *Client) send(ctx context.Context, in Request, opts sendOptions) (*Respo
 		if e != nil {
 			return nil, e
 		}
-		r, e := c.exchange(ctx, method, path, body, in.IdempotencyKey, token, binaryAccept, !opts.unsigned)
+		r, e := c.exchange(ctx, method, path, body, in.IdempotencyKey, in.ActorID, token, binaryAccept, !opts.unsigned)
 		if e == nil && r.StatusCode >= 200 && r.StatusCode < 300 {
 			return r, nil
 		}
@@ -310,6 +320,12 @@ func validIdempotencyFor(path, key string) error {
 		}
 		return nil
 	}
+	if sanctionScreeningRoute(path) {
+		if !validSanctionScreeningKey(key) {
+			return invalid("IdempotencyKey must be 8–120 printable ASCII characters without spaces for a sanction screening")
+		}
+		return nil
+	}
 	if physicalPosRoute(path) {
 		if !validPhysicalPosIdempotency(key) {
 			return invalid("IdempotencyKey must be 8–200 printable ASCII characters without spaces for physical POS")
@@ -325,7 +341,7 @@ func validIdempotencyFor(path, key string) error {
 // exchange sends one HTTP request. signed adds the per-request Ed25519
 // signature (X-Key-Id, X-Date, X-Nonce, X-Signature and, with a body,
 // Digest); without it only the access token authenticates the call.
-func (c *Client) exchange(ctx context.Context, method, path string, body []byte, idem, token, binaryAccept string, signed bool) (*Response, error) {
+func (c *Client) exchange(ctx context.Context, method, path string, body []byte, idem, actor, token, binaryAccept string, signed bool) (*Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, invalid("request")
@@ -361,6 +377,9 @@ func (c *Client) exchange(ctx context.Context, method, path string, body []byte,
 	}
 	if idem != "" {
 		req.Header.Set("Idempotency-Key", idem)
+	}
+	if actor != "" {
+		req.Header.Set("X-Actor-Id", actor)
 	}
 	response, err := c.http.Do(req)
 	if err != nil {
@@ -445,7 +464,7 @@ func (c *Client) accessToken(ctx context.Context) (string, error) {
 	if token != "" && c.now().Before(expiry) {
 		return token, nil
 	}
-	r, err := c.exchange(ctx, "POST", "/api/v1/auth/token", nil, "", "", "", true)
+	r, err := c.exchange(ctx, "POST", "/api/v1/auth/token", nil, "", "", "", "", true)
 	if err != nil {
 		return "", err
 	}

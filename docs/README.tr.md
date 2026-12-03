@@ -204,7 +204,9 @@ done, err := client.Wallet.Transfers.CompleteW2W(ctx, operationID, map[string]an
 
 `client.BankConnect` bağlı banka hesaplarınızı okur: `ListBanks`, `ListConnections` / `GetConnection`, `ListAccounts` / `GetAccount`, `ListBalances`, `ListTransactions` / `GetTransaction` (her liste `Iterate…` biçimiyle) ve `RequestSync`. Banka bağlama yalnız Lunixi panelinden yapılır. Filtreler göndermeden önce `BankConnectFilters()` ile denetlenir: yalnız bilinen filtreler, kümelerinden değerler, 1–100 arası `limit`, en fazla 100 hesap kimliği, `minAmountMinor` ≤ `maxAmountMinor` koşuluyla küçük birim metin tutarlar, yalnız `bookedFrom` ile birlikte `bookedTo` ve ikisi arasında en fazla 92 gün.
 
-`client.BankConnect.Transfers` (`ListPurposes`, `Create`, `List` / `Iterate`, `Get`) ve `client.BankConnect.FX` (`ListRates`, `CreateQuote`, `CreateOrder`, `ListOrders` / `IterateOrders`, `GetOrder`) bu özelliği sunan bağlantılarda para hareket ettirir; `bank-connect:transfer` kapsamını ve IP izin listesi olan bir anahtarı ister. Gövdeler `BankTransferRoutes()` ile denetlenir.
+`client.BankConnect.PosAccounts`, `BankCapabilityPosAcquiring` yetkisi olan bağlantılarda bankanın üye işyeri (POS) kayıtlarını okur: `ListAccounts` / `GetAccount`, `ListTerminals`, `ListTransactions` (`from`/`to` arası en fazla 92 gün), `ListStatement` (`YYYY-MM-DD` valör tarihleri), `GetDaySummary` ve `RequestSync` (her liste `Iterate…` biçimiyle). Filtreler `BankPosFilters()` ile denetlenir; `ParseBankPosDayClosed`, `BankPosEventDayClosed` webhook'unu (`bank_pos.day_closed`) okur.
+
+`client.BankConnect.Transfers` (`ListPurposes`, `Preview`, `Create`, `List` / `Iterate`, `Get`), `client.BankConnect.TransferRecipients` (`List` / `Iterate`, `Create`, `Update`, `Delete`) ve `client.BankConnect.FX` (`ListRates`, `CreateQuote`, `CreateOrder`, `ListOrders` / `IterateOrders`, `GetOrder`) bu özelliği sunan bağlantılarda para hareket ettirir; `bank-connect:transfer` kapsamını ve IP izin listesi olan bir anahtarı ister. Gövdeler `BankTransferRoutes()` ile denetlenir. Transfer ve önizleme tam olarak bir alıcı belirtir: `receiverIban` (`receiverName` ile), `recipientId` (kayıtlı alıcı) ya da `receiverAccountId` (aynı bağlantıdaki kendi hesabınız).
 
 ```go
 result, err := client.BankConnect.Transfers.Create(ctx, map[string]any{
@@ -230,6 +232,18 @@ if err == nil && lunixi.IsClearScreening(result) {
 ```
 
 Tarama karar değil eşleşme döndürür. `IsClearScreening` yalnız hiçbir eşleşme, isabet veya engelleyici işaret yoksa ve kapsam bildirildiği yerde `coverageStatus` değeri `COMPLETE` ise true olur; `PARTIAL`, `DEGRADED` veya eksik kapsam hiçbir zaman temiz sayılmaz. Çalıştırılamayan tarama (HTTP 503 ya da durumu `success` olmayan 2xx) boş sonuç değil, `*APIError` olur.
+
+Ülke riski: `ScreenName` ayrıca `nationality`, `residenceCountry` (kişi) ve `registrationCountry` (kurum) alanlarını ISO 3166-1 alpha-2 kodla alır. Bu alanlar yalnız ülke riski listeleriyle karşılaştırılır, isim eşleştirmesini etkilemez. Yanıttaki `jurisdictionRisk` nesnesi `ruleVersion`, `status`, `subjectCountries`, `matches`, `lists`, `effect` ve `decisionRaised` alanlarını taşır. FATF karşı tedbir çağrısı listesindeki ülke "izin ver" kararını incelemeye çevirir (`REVIEW_HIGH_RISK_JURISDICTION`); FATF artırılmış izleme listesi ve AB yüksek riskli üçüncü ülkeler yalnız bilgidir. Ülke tek başına engelleme üretmez. Kişi ya da kuruma uymayan alan ve geçersiz kod 400 `sanction.screen_name.failed` ile reddedilir (`details.issues[].code`: `FIELD_NOT_APPLICABLE_FOR_SUBJECT_TYPE`, `NATIONALITY_INVALID`, `RESIDENCE_COUNTRY_INVALID`, `REGISTRATION_COUNTRY_INVALID`). Toplu tarama satırları aynı üç alanı alır.
+
+```go
+site, err := client.Sanction.ScreenWebsite(ctx, map[string]any{"website": "https://www.example.com/path"},
+    lunixi.SanctionScreeningOptions{IdempotencyKey: "site-check-cust-42"})
+// domain: karşılaştırılan host; hits[].matchType: EXACT_HOST ya da PARENT_DOMAIN; decision: review ya da allow
+```
+
+`ScreenWebsite` sitenin host'unu listelerdeki web siteleriyle karşılaştırır: listelenen host'un kendisi (`EXACT_HOST`) ya da onun alt alan adı (`PARENT_DOMAIN`). Karar `review` ya da `allow` olur, engelleme yoktur. Webhook `SanctionEventMonitoringJurisdictionRiskFound` (`sanction.monitoring.jurisdiction_risk_found`): izlediğiniz kişi ya da kurumun ülkesi FATF karşı tedbir çağrısı listesine girdi.
+
+`ScreenName`, `ScreenWallet`, `ScreenWebsite`, `ScreenAccount`, `ScreenTransaction` ve `ScreenPublicProcurementBan` isteğe bağlı `SanctionScreeningOptions{IdempotencyKey}` alır; anahtar `Idempotency-Key` başlığıyla gider (boşluksuz 8–120 yazdırılabilir ASCII karakter; aksi hâlde 400 `sanction.idempotency_key.invalid`). Anahtar vermezseniz başlık gönderilmez. `GetBatchResultRow` ile okunan toplu satır `jurisdictionRisk[]` (`field`, `country`, `listCode`, `listName`, `effect`, `listDate`) taşıyabilir; `ListBatchResults` satırlarında bu alan yoktur.
 
 ## Sigorta
 

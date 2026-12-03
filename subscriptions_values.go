@@ -107,6 +107,17 @@ const (
 	SubscriptionEventPendingChangeApplied = "subscription.pending_change_applied"
 	SubscriptionEventPaymentCardSwapped   = "subscription.payment_card_swapped"
 	SubscriptionEventPaymentMethodLost    = "subscription.payment_method_lost"
+	// SubscriptionEventRoutingPinBlocked: a charge stopped because of the
+	// subscription's routing pin (a STRICT target cannot take it); read it
+	// with ParseSubscriptionRoutingPinBlocked. The subscription waits in
+	// PAST_DUE (not canceled, not UNPAID) and the invoice is not retried
+	// automatically: change the pin with Subscriptions.UpdateRouting (the open
+	// invoice is charged again in the next retry round) or, once the
+	// connection is fixed, retry the invoice. Sent once per block.
+	SubscriptionEventRoutingPinBlocked = "subscription.routing_pin_blocked"
+	// SubscriptionEventInvoicePaymentFailed carries data.retryable false (with
+	// nextRetryAt null) when the charge stopped because of the routing pin: no
+	// automatic retry (errorCode is the payment.routing.* code).
 	SubscriptionEventInvoiceCreated       = "invoice.created"
 	SubscriptionEventInvoicePaid          = "invoice.paid"
 	SubscriptionEventInvoicePaymentFailed = "invoice.payment_failed"
@@ -172,7 +183,8 @@ func SubscriptionEventTypes() []string {
 		SubscriptionEventCreated, SubscriptionEventActivated, SubscriptionEventTrialWillEnd, SubscriptionEventPaused,
 		SubscriptionEventResumed, SubscriptionEventCancelScheduled, SubscriptionEventCanceled, SubscriptionEventUpgraded,
 		SubscriptionEventDowngraded, SubscriptionEventPlanChangeScheduled, SubscriptionEventPendingChangeApplied,
-		SubscriptionEventPaymentCardSwapped, SubscriptionEventPaymentMethodLost, SubscriptionEventInvoiceCreated,
+		SubscriptionEventPaymentCardSwapped, SubscriptionEventPaymentMethodLost, SubscriptionEventRoutingPinBlocked,
+		SubscriptionEventInvoiceCreated,
 		SubscriptionEventInvoicePaid, SubscriptionEventInvoicePaymentFailed, SubscriptionEventInvoiceVoided,
 		SubscriptionEventCardAdded, SubscriptionEventCardSetDefault, SubscriptionEventCardUpdated,
 		SubscriptionEventCardDeactivated, SubscriptionEventCardExpiringSoon, SubscriptionEventCardExpired,
@@ -185,6 +197,26 @@ var subscriptionBillingRuleFields = []string{"frequency", "interval", "byMonthDa
 // SubscriptionBillingRuleFields returns the fields of a plan's billing rule.
 func SubscriptionBillingRuleFields() []string { return slices.Clone(subscriptionBillingRuleFields) }
 
+var subscriptionRoutingFields = []string{"requested", "blocked"}
+
+var subscriptionRoutingBlockFields = []string{"code", "reason", "at"}
+
+var subscriptionRoutingPinBlockedFields = []string{"subscriptionId", "invoiceId", "routing", "code", "reason", "blockedAt"}
+
+// SubscriptionRoutingFields returns the fields of a subscription's routing
+// (requested, blocked).
+func SubscriptionRoutingFields() []string { return slices.Clone(subscriptionRoutingFields) }
+
+// SubscriptionRoutingBlockFields returns the fields of routing.blocked (code,
+// reason, at).
+func SubscriptionRoutingBlockFields() []string { return slices.Clone(subscriptionRoutingBlockFields) }
+
+// SubscriptionRoutingPinBlockedFields returns the fields of the
+// subscription.routing_pin_blocked event data.
+func SubscriptionRoutingPinBlockedFields() []string {
+	return slices.Clone(subscriptionRoutingPinBlockedFields)
+}
+
 const (
 	subscriptionsBase = "/api/v1/subscriptions"
 	portalPanelBase   = subscriptionPortalPanelBase
@@ -196,14 +228,16 @@ const (
 var subscriptionRoutes = map[string]Route{
 	"create": {Method: "POST", Path: subscriptionsBase + "/subscriptions", IdempotencyKey: true,
 		Required: []string{"customerId", "planId", "idempotencyKey"},
-		Optional: []string{"paymentCardId", "paymentMethodId", "collectionMethod", "priceUpdatePolicy", "entitlementPolicy", "billingTimezone", "startsAt", "chargeOnCreate", "billingCycleAnchorOverride", "skipTrial", "metadata"}},
+		Optional: []string{"paymentCardId", "paymentMethodId", "collectionMethod", "priceUpdatePolicy", "entitlementPolicy", "billingTimezone", "startsAt", "chargeOnCreate", "billingCycleAnchorOverride", "skipTrial", "metadata", "routing"}},
 	"get":        {Method: "GET", Path: subscriptionsBase + "/subscriptions/:subscriptionId"},
 	"list":       {Method: "GET", Path: subscriptionsBase + "/subscriptions", Query: []string{"customerId", "status", "pageSize", "pageToken"}},
 	"cancel":     {Method: "POST", Path: subscriptionsBase + "/subscriptions/:subscriptionId/cancel", Required: []string{"cancelAtPeriodEnd"}, Optional: []string{"reason"}},
 	"pause":      {Method: "POST", Path: subscriptionsBase + "/subscriptions/:subscriptionId/pause", Optional: []string{"resumeAt"}, OptionalBody: true},
 	"resume":     {Method: "POST", Path: subscriptionsBase + "/subscriptions/:subscriptionId/resume"},
 	"changePlan": {Method: "POST", Path: subscriptionsBase + "/subscriptions/:subscriptionId/change-plan", OptionalIdempotencyKey: true, Required: []string{"newPlanId"}, Optional: []string{"behavior", "reason", "idempotencyKey"}},
-	"auditLogs":  {Method: "GET", Path: subscriptionsBase + "/subscriptions/:subscriptionId/audit-logs", Query: []string{"limit", "pageToken"}},
+	// routing nil removes the pin; the key is required (an empty body is 400).
+	"updateRouting": {Method: "POST", Path: subscriptionsBase + "/subscriptions/:subscriptionId/routing", Required: []string{"routing"}, Optional: []string{"reason"}},
+	"auditLogs":     {Method: "GET", Path: subscriptionsBase + "/subscriptions/:subscriptionId/audit-logs", Query: []string{"limit", "pageToken"}},
 
 	"plans.create": {Method: "POST", Path: subscriptionsBase + "/plans", OptionalIdempotencyKey: true,
 		Required: []string{"productId", "code", "name", "price", "currency", "billing"},

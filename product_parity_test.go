@@ -174,30 +174,55 @@ func TestCatalogWalletValues(t *testing.T) {
 func TestCatalogBankConnectValues(t *testing.T) {
 	groups := catalogGroups(t, "bank-connect")
 	lists := map[string][]string{
-		"BANK_CONNECT_EVENT_TYPES":     BankConnectEventTypes(),
-		"BANK_TRANSFER_EVENT_TYPES":    BankTransferEventTypes(),
-		"BankConnectionStatus.ALL":     BankConnectionStatuses(),
-		"BankAccountStatus.ALL":        BankAccountStatuses(),
-		"BankTransactionDirection.ALL": BankTransactionDirections(),
-		"BankTransactionType.ALL":      BankTransactionTypes(),
-		"BankCapability.ALL":           BankCapabilities(),
-		"BankTransferStatus.ALL":       BankTransferStatuses(),
-		"BankTransferRail.ALL":         BankTransferRails(),
-		"BankFxOrderStatus.ALL":        BankFXOrderStatuses(),
+		"BANK_CONNECT_EVENT_TYPES":           BankConnectEventTypes(),
+		"BANK_TRANSFER_EVENT_TYPES":          BankTransferEventTypes(),
+		"BankConnectionStatus.ALL":           BankConnectionStatuses(),
+		"BankAccountStatus.ALL":              BankAccountStatuses(),
+		"BankTransactionDirection.ALL":       BankTransactionDirections(),
+		"BankTransactionType.ALL":            BankTransactionTypes(),
+		"BankCapability.ALL":                 BankCapabilities(),
+		"BankTransferStatus.ALL":             BankTransferStatuses(),
+		"BankTransferRail.ALL":               BankTransferRails(),
+		"BankFxOrderStatus.ALL":              BankFXOrderStatuses(),
+		"BANK_POS_EVENT_TYPES":               BankPosEventTypes(),
+		"BankPosEvents.ALL":                  BankPosEventTypes(),
+		"BankPosRecordStatus.ALL":            BankPosRecordStatuses(),
+		"BankPosTransactionType.ALL":         BankPosTransactionTypes(),
+		"BankTransferArrival.ALL":            BankTransferArrivals(),
+		"BankFastStatus.ALL":                 BankFastStatuses(),
+		"BankTransferPreviewNote.ALL":        BankTransferPreviewNotes(),
+		"BANK_TRANSFER_RECEIVER_FIELDS":      BankTransferReceiverFields(),
+		"BankTransferRoutes.RECEIVER_FIELDS": BankTransferReceiverFields(),
 	}
 	for route, filters := range BankConnectFilters() {
 		lists["BANK_CONNECT_FILTERS."+route] = filters
 	}
+	for route, filters := range BankPosFilters() {
+		lists["BANK_POS_FILTERS."+route] = filters
+	}
 	compareLists(t, groups, lists)
+	compareEnums(t, groups, map[string][]string{
+		"BankPosChannel":           BankPosChannels(),
+		"BankPosTransactionSource": BankPosTransactionSources(),
+		"BankPosDayStatus":         BankPosDayStatuses(),
+	})
 	for name := range groups {
 		if route, ok := strings.CutPrefix(name, "BANK_CONNECT_FILTERS."); ok {
 			if _, known := BankConnectFilters()[route]; !known {
 				t.Errorf("catalog filter list %s has no Go counterpart", name)
 			}
 		}
+		if route, ok := strings.CutPrefix(name, "BANK_POS_FILTERS."); ok {
+			if _, known := BankPosFilters()[route]; !known {
+				t.Errorf("catalog filter list %s has no Go counterpart", name)
+			}
+		}
 	}
 	if got, want := bankTransferPaymentPurposePattern.String(), catalogPattern(t, groups, "BANK_TRANSFER_PAYMENT_PURPOSE_PATTERN"); got != want {
 		t.Errorf("payment purpose pattern %s, catalog %s", got, want)
+	}
+	if got, want := bankPosCardBrandPattern.String(), catalogPattern(t, groups, "BANK_POS_CARD_BRAND_PATTERN"); got != want {
+		t.Errorf("card brand pattern %s, catalog %s", got, want)
 	}
 	checkKeyPattern(t, catalogPattern(t, groups, "BANK_TRANSFER_IDEMPOTENCY_KEY_PATTERN"))
 }
@@ -381,13 +406,19 @@ func TestCatalogMarketplaceRoutes(t *testing.T) {
 func TestCatalogSubscriptionValues(t *testing.T) {
 	groups := catalogGroups(t, "subscriptions")
 	compareLists(t, groups, map[string][]string{
-		"SUBSCRIPTION_ACTIVE_STATES":         SubscriptionActiveStates(),
-		"SUBSCRIPTION_TERMINAL_STATES":       SubscriptionTerminalStates(),
-		"SubscriptionStatus.ACTIVE_STATES":   SubscriptionActiveStates(),
-		"SubscriptionStatus.TERMINAL_STATES": SubscriptionTerminalStates(),
-		"SUBSCRIPTION_BILLING_RULE_FIELDS":   SubscriptionBillingRuleFields(),
-		"SUBSCRIPTION_EVENT_TYPES":           SubscriptionEventTypes(),
-		"CollectionMethod.ALL":               SubscriptionCollectionMethods(),
+		"SUBSCRIPTION_ACTIVE_STATES":              SubscriptionActiveStates(),
+		"SUBSCRIPTION_TERMINAL_STATES":            SubscriptionTerminalStates(),
+		"SubscriptionStatus.ACTIVE_STATES":        SubscriptionActiveStates(),
+		"SubscriptionStatus.TERMINAL_STATES":      SubscriptionTerminalStates(),
+		"SUBSCRIPTION_BILLING_RULE_FIELDS":        SubscriptionBillingRuleFields(),
+		"SUBSCRIPTION_EVENT_TYPES":                SubscriptionEventTypes(),
+		"CollectionMethod.ALL":                    SubscriptionCollectionMethods(),
+		"SUBSCRIPTION_ROUTING_FIELDS":             SubscriptionRoutingFields(),
+		"SUBSCRIPTION_ROUTING_BLOCK_FIELDS":       SubscriptionRoutingBlockFields(),
+		"SubscriptionRouting.FIELDS":              SubscriptionRoutingFields(),
+		"SubscriptionRouting.BLOCK_FIELDS":        SubscriptionRoutingBlockFields(),
+		"SUBSCRIPTION_ROUTING_PIN_BLOCKED_FIELDS": SubscriptionRoutingPinBlockedFields(),
+		"SubscriptionRoutingPinBlocked.FIELDS":    SubscriptionRoutingPinBlockedFields(),
 	})
 	compareEnums(t, groups, map[string][]string{
 		"SubscriptionStatus":               SubscriptionStatuses(),

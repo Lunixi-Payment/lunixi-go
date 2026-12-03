@@ -90,6 +90,9 @@ func (m *MarketplaceClient) ChargeMarketplaceCard(ctx context.Context, payload m
 	if err = chargeAmount(body); err != nil {
 		return nil, err
 	}
+	if err = validateRoutingMember(body, "routing", PaymentMethodCard, ""); err != nil {
+		return nil, err
+	}
 	name := "chargeMarketplaceCard2d"
 	if threeDS {
 		name = "chargeMarketplaceCard3d"

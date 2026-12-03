@@ -106,10 +106,10 @@ func TestPaymentMethodConstantsMatchReference(t *testing.T) {
 		t.Fatal("MethodBlockFields exposed shared state")
 	}
 	fields := DirectMethodPaymentFields()
-	if len(fields) != 27 || !slices.Contains(fields, "bankTransfer") || !slices.Contains(fields, "card") || slices.Contains(fields, "price") {
+	if len(fields) != 29 || !slices.Contains(fields, "bankTransfer") || !slices.Contains(fields, "card") || slices.Contains(fields, "price") {
 		t.Fatalf("direct fields %v", fields)
 	}
-	if !slices.Equal(CardOnlyFields(), []string{"card", "installment", "installmentQuoteToken", "force3D"}) {
+	if !slices.Equal(CardOnlyFields(), []string{"card", "installment", "installmentQuoteToken", "force3D", "cardRewardSelection"}) {
 		t.Fatal("card only fields")
 	}
 	if !slices.Equal(PaymentActionConfirmFields(), []string{"otp", "consentAccepted", "fields"}) {
@@ -480,5 +480,32 @@ func TestConfirmAndResendPaymentAction(t *testing.T) {
 	}
 	if len(requests()) != 3 {
 		t.Fatal("invalid confirm reached network")
+	}
+}
+
+func TestCardRewardsSignedReadsAndStringMoney(t *testing.T) {
+	client, calls := newRecordingClient(t, nil)
+	body := map[string]any{"orderId": "reward-order", "amount": "10000", "currency": "TRY"}
+	if _, err := client.Payments.ListCardRewards(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Payments.QueryCardRewards(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	got := calls()
+	if len(got) != 2 {
+		t.Fatalf("read count %d", len(got))
+	}
+	for i, suffix := range []string{"options", "query"} {
+		if !got[i].Signed || got[i].URI != "/api/v1/payments/direct/rewards/"+suffix || !strings.Contains(string(got[i].Body), `"amount":"10000"`) {
+			t.Fatalf("invalid read %s", got[i].URI)
+		}
+	}
+	body["amount"] = 10000
+	if _, err := client.Payments.ListCardRewards(context.Background(), body); err == nil {
+		t.Fatal("numeric amount accepted")
+	}
+	if len(calls()) != 2 {
+		t.Fatal("invalid request reached transport")
 	}
 }

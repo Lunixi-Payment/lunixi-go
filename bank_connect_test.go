@@ -155,7 +155,7 @@ func TestBankTransferCreateGeneratesKeyAndRetriesWithIt(t *testing.T) {
 	if len(sent) != 2 || sent[0].Key != result.IdempotencyKey || sent[1].Key != result.IdempotencyKey || string(sent[0].Body) != string(sent[1].Body) {
 		t.Fatalf("attempts %+v", sent)
 	}
-	want := `{"accountId":"acc-1","receiverIban":"TR330006100519786457841326","receiverName":"Ada Lovelace","amountMinor":"150075","currency":"TRY","paymentPurpose":"SALARY_01"}`
+	want := `{"accountId":"acc-1","amountMinor":"150075","receiverIban":"TR330006100519786457841326","receiverName":"Ada Lovelace","currency":"TRY","paymentPurpose":"SALARY_01"}`
 	if sent[0].URI != "/api/v1/bank-connect/transfers" || string(sent[0].Body) != want {
 		t.Fatalf("request %s %s", sent[0].URI, sent[0].Body)
 	}
@@ -262,10 +262,194 @@ func TestBankTransferRefusesBeforeSending(t *testing.T) {
 			_, err := c.BankConnect.Transfers.ListPurposes(context.Background(), " ")
 			return err
 		},
+		"no receiver": func(c *Client) error {
+			request := transfer()
+			delete(request, "receiverIban")
+			_, err := c.BankConnect.Transfers.Create(context.Background(), request, "")
+			return err
+		},
+		"two receivers": func(c *Client) error {
+			request := transfer()
+			request["recipientId"] = "rcp-1"
+			_, err := c.BankConnect.Transfers.Create(context.Background(), request, "")
+			return err
+		},
+		"blank receiver id": func(c *Client) error {
+			_, err := c.BankConnect.Transfers.Create(context.Background(), map[string]any{"accountId": "acc-1", "receiverAccountId": "  ", "amountMinor": "100"}, "")
+			return err
+		},
+		"save recipient field": func(c *Client) error {
+			request := transfer()
+			request["saveRecipient"] = map[string]any{"name": "Ada"}
+			_, err := c.BankConnect.Transfers.Create(context.Background(), request, "")
+			return err
+		},
+		"save recipient not an object": func(c *Client) error {
+			request := transfer()
+			request["saveRecipient"] = true
+			_, err := c.BankConnect.Transfers.Create(context.Background(), request, "")
+			return err
+		},
+		"save recipient nickname": func(c *Client) error {
+			request := transfer()
+			request["saveRecipient"] = map[string]any{"nickname": strings.Repeat("n", 65)}
+			_, err := c.BankConnect.Transfers.Create(context.Background(), request, "")
+			return err
+		},
+		"preview without receiver": func(c *Client) error {
+			_, err := c.BankConnect.Transfers.Preview(context.Background(), map[string]any{"accountId": "acc-1", "amountMinor": "100"})
+			return err
+		},
+		"preview with two receivers": func(c *Client) error {
+			_, err := c.BankConnect.Transfers.Preview(context.Background(), map[string]any{"accountId": "acc-1", "amountMinor": "100", "recipientId": "rcp-1", "receiverAccountId": "acc-2"})
+			return err
+		},
+		"preview name": func(c *Client) error {
+			_, err := c.BankConnect.Transfers.Preview(context.Background(), map[string]any{"accountId": "acc-1", "amountMinor": "100", "recipientId": "rcp-1", "receiverName": "Ada"})
+			return err
+		},
+		"preview currency": func(c *Client) error {
+			_, err := c.BankConnect.Transfers.Preview(context.Background(), map[string]any{"accountId": "acc-1", "amountMinor": "100", "recipientId": "rcp-1", "currency": "TL"})
+			return err
+		},
+		"recipient without iban": func(c *Client) error {
+			_, err := c.BankConnect.TransferRecipients.Create(context.Background(), map[string]any{"name": "Ada Lovelace"})
+			return err
+		},
+		"recipient short name": func(c *Client) error {
+			_, err := c.BankConnect.TransferRecipients.Create(context.Background(), map[string]any{"iban": "TR330006100519786457841326", "name": " A "})
+			return err
+		},
+		"recipient long nickname": func(c *Client) error {
+			_, err := c.BankConnect.TransferRecipients.Create(context.Background(), map[string]any{"iban": "TR330006100519786457841326", "name": "Ada", "nickname": strings.Repeat("n", 65)})
+			return err
+		},
+		"recipient update iban": func(c *Client) error {
+			_, err := c.BankConnect.TransferRecipients.Update(context.Background(), "rcp-1", map[string]any{"iban": "TR330006100519786457841326"})
+			return err
+		},
+		"recipient update nothing": func(c *Client) error {
+			_, err := c.BankConnect.TransferRecipients.Update(context.Background(), "rcp-1", map[string]any{"name": nil})
+			return err
+		},
+		"recipient update without id": func(c *Client) error {
+			_, err := c.BankConnect.TransferRecipients.Update(context.Background(), " ", map[string]any{"name": "Ada"})
+			return err
+		},
+		"recipient delete without id": func(c *Client) error {
+			_, err := c.BankConnect.TransferRecipients.Delete(context.Background(), "")
+			return err
+		},
+		"recipient search": func(c *Client) error {
+			_, err := c.BankConnect.TransferRecipients.List(context.Background(), map[string]any{"q": strings.Repeat("q", 65)})
+			return err
+		},
+		"recipient filter": func(c *Client) error {
+			_, err := c.BankConnect.TransferRecipients.List(context.Background(), map[string]any{"status": BankTransferStatusCompleted})
+			return err
+		},
 	}
 	for name, call := range cases {
 		client, requests := newProductClient(t, 0, nil)
 		expectLocalError(t, name, call(client), requests())
+	}
+}
+
+func TestBankTransferPreviewAndReceivers(t *testing.T) {
+	client, requests := newProductClient(t, 0, func(w http.ResponseWriter, r *http.Request, _ int) {
+		if strings.HasSuffix(r.URL.Path, "/preview") {
+			productJSON(w, 200, `{"success":true,"data":{"rail":"FAST","arrival":"INSTANT","receiverBank":{"code":"0134","name":"DenizBank","logoUrl":null},"receiverIbanMasked":"TR** **26","ownAccount":null,"fastStatus":"ACTIVE","notes":["fast_participants_unknown"]}}`)
+			return
+		}
+		productJSON(w, 201, `{"success":true,"data":{"transfer":{"id":"bt-1","status":"SUBMITTED","plannedRail":"FAST","railFallbackFrom":null,"recipientId":"rcp-1","receiverAccountId":null},"stepUp":null,"replayed":false}}`)
+	})
+	ctx := context.Background()
+	preview, err := client.BankConnect.Transfers.Preview(ctx, map[string]any{"accountId": "acc-1", "recipientId": " rcp-1 ", "amountMinor": "150075", "currency": "try", "receiverIban": ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(preview), BankTransferArrivalInstant) || !strings.Contains(string(preview), BankTransferPreviewNoteFastParticipantsUnknown) {
+		t.Fatalf("preview %s", preview)
+	}
+	created, err := client.BankConnect.Transfers.Create(ctx, map[string]any{
+		"accountId":     "acc-1",
+		"recipientId":   "rcp-1",
+		"amountMinor":   "100",
+		"saveRecipient": map[string]any{"nickname": " Landlord "},
+	}, "payout-2026-0002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(created.Transfer()), `"plannedRail":"FAST"`) {
+		t.Fatalf("transfer %s", created.Transfer())
+	}
+	internal, err := client.BankConnect.Transfers.Create(ctx, map[string]any{"accountId": "acc-1", "receiverAccountId": "acc-2", "amountMinor": "100", "saveRecipient": map[string]any{"nickname": ""}}, "")
+	if err != nil || internal.StatusCode != 201 {
+		t.Fatalf("internal %+v %v", internal, err)
+	}
+	sent := requests()
+	if len(sent) != 3 {
+		t.Fatalf("requests %+v", sent)
+	}
+	if sent[0].Method != "POST" || sent[0].URI != "/api/v1/bank-connect/transfers/preview" || sent[0].Key != "" || !sent[0].Signed || string(sent[0].Body) != `{"accountId":"acc-1","amountMinor":"150075","recipientId":"rcp-1","currency":"TRY"}` {
+		t.Fatalf("preview request %+v %s", sent[0], sent[0].Body)
+	}
+	if sent[1].Key != "payout-2026-0002" || string(sent[1].Body) != `{"accountId":"acc-1","amountMinor":"100","recipientId":"rcp-1","saveRecipient":{"nickname":"Landlord"}}` {
+		t.Fatalf("create request %+v %s", sent[1], sent[1].Body)
+	}
+	if !uuidV4.MatchString(sent[2].Key) || string(sent[2].Body) != `{"accountId":"acc-1","amountMinor":"100","receiverAccountId":"acc-2","saveRecipient":{}}` {
+		t.Fatalf("internal request %+v %s", sent[2], sent[2].Body)
+	}
+}
+
+func TestBankTransferRecipients(t *testing.T) {
+	client, requests := newProductClient(t, 0, func(w http.ResponseWriter, r *http.Request, _ int) {
+		switch r.Method {
+		case "GET":
+			productJSON(w, 200, `{"success":true,"data":{"items":[{"recipientId":"rcp-1","ibanMasked":"TR** **26","name":"Ada Lovelace","nickname":null,"useCount":0}]},"pageInfo":{"hasMore":false,"nextCursor":null}}`)
+		case "DELETE":
+			productJSON(w, 200, `{"success":true,"data":{"deleted":true}}`)
+		case "POST":
+			productJSON(w, 201, `{"success":true,"data":{"recipientId":"rcp-1","nickname":"Ada"}}`)
+		default:
+			productJSON(w, 200, `{"success":true,"data":{"recipientId":"rcp-1","nickname":null}}`)
+		}
+	})
+	ctx := context.Background()
+	page, err := client.BankConnect.TransferRecipients.List(ctx, map[string]any{"q": " ada ", "limit": 10, "cursor": ""})
+	if err != nil || len(page.Items) != 1 || page.HasMore {
+		t.Fatalf("page %+v %v", page, err)
+	}
+	if _, err = client.BankConnect.TransferRecipients.Create(ctx, map[string]any{"iban": " TR330006100519786457841326 ", "name": " Ada Lovelace ", "nickname": " Ada "}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.BankConnect.TransferRecipients.Update(ctx, "rcp-1", map[string]any{"nickname": ""}); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := client.BankConnect.TransferRecipients.Delete(ctx, "rcp-1")
+	if err != nil || !strings.Contains(string(deleted), `"deleted":true`) {
+		t.Fatalf("delete %s %v", deleted, err)
+	}
+	sent := requests()
+	if len(sent) != 4 {
+		t.Fatalf("requests %+v", sent)
+	}
+	if sent[0].Method != "GET" || sent[0].URI != "/api/v1/bank-connect/transfer-recipients?limit=10&q=ada" {
+		t.Fatalf("list %+v", sent[0])
+	}
+	if sent[1].Method != "POST" || sent[1].URI != "/api/v1/bank-connect/transfer-recipients" || sent[1].Key != "" || string(sent[1].Body) != `{"iban":"TR330006100519786457841326","name":"Ada Lovelace","nickname":"Ada"}` {
+		t.Fatalf("create %+v %s", sent[1], sent[1].Body)
+	}
+	if sent[2].Method != "PATCH" || sent[2].URI != "/api/v1/bank-connect/transfer-recipients/rcp-1" || string(sent[2].Body) != `{"nickname":""}` {
+		t.Fatalf("update %+v %s", sent[2], sent[2].Body)
+	}
+	if sent[3].Method != "DELETE" || sent[3].URI != "/api/v1/bank-connect/transfer-recipients/rcp-1" || len(sent[3].Body) != 0 {
+		t.Fatalf("delete %+v", sent[3])
+	}
+	for _, request := range sent {
+		if !request.Signed {
+			t.Fatalf("unsigned %+v", request)
+		}
 	}
 }
 

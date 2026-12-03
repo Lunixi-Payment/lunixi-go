@@ -56,6 +56,9 @@ type tableCall struct {
 	query  map[string]any
 	body   map[string]any
 	key    string
+	// nullFields are body fields sent as an explicit JSON null when given as
+	// nil (other nil fields are left out); a required one is then present.
+	nullFields []string
 }
 
 // sendTableRoute sends one route of a table after the checks above.
@@ -78,7 +81,7 @@ func sendTableRoute(ctx context.Context, c *Client, table map[string]Route, name
 			return nil, err
 		}
 	}
-	payload, plain, err := tableBody(name, route, call.body)
+	payload, plain, err := tableBody(name, route, call.body, call.nullFields)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +156,7 @@ func bodyKey(name string, body map[string]any, key string) (string, error) {
 
 // tableBody returns what is sent (nil for no body) and the plain object the
 // money check reads.
-func tableBody(name string, route Route, body map[string]any) (any, map[string]any, error) {
+func tableBody(name string, route Route, body map[string]any, nullFields []string) (any, map[string]any, error) {
 	if len(route.Required) == 0 && len(route.Optional) == 0 && !route.Free {
 		if len(body) > 0 {
 			return nil, nil, invalid(name + " takes no body")
@@ -165,10 +168,20 @@ func tableBody(name string, route Route, body map[string]any) (any, map[string]a
 		return nil, nil, err
 	}
 	plain := compactNil(object)
+	var explicitNull []string
+	for _, field := range nullFields {
+		if value, has := object[field]; has && value == nil {
+			explicitNull = append(explicitNull, field)
+		}
+	}
 	if !route.Free {
-		if err = checkFieldNames(name, plain, route.Required, route.Optional, presentNonEmpty); err != nil {
+		required := slices.DeleteFunc(slices.Clone(route.Required), func(field string) bool { return slices.Contains(explicitNull, field) })
+		if err = checkFieldNames(name, plain, required, route.Optional, presentNonEmpty); err != nil {
 			return nil, nil, err
 		}
+	}
+	for _, field := range explicitNull {
+		plain[field] = nil
 	}
 	if route.OptionalBody && len(plain) == 0 {
 		return nil, plain, nil

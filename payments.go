@@ -15,7 +15,12 @@ var resourceID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$`)
 
 // PaymentClient implements checkout forms, payment lifecycle and split
 // payment merchant endpoints. It never determines an order's paid state.
-type PaymentClient struct{ client *Client }
+type PaymentClient struct {
+	client *Client
+	// Connections lists your provider connections, the targets of
+	// RoutingPin.CredentialID.
+	Connections *PaymentConnectionsClient
+}
 
 // BasketItem is a checkout basket line; Price is an integer minor-unit line
 // total, not a per-unit float. ID, Name, Category1, ItemType (PHYSICAL or
@@ -106,6 +111,10 @@ type IntentRequest struct {
 	// settings, the card and the platform maximum. Nil means no restriction.
 	// Integers 1–36, no duplicates, 1 included; sent in ascending order.
 	EnabledInstallments []int `json:"enabledInstallments,omitempty"`
+	// Routing pins the payment to a provider and/or one of your connections
+	// (see RoutingPin). The pin is written to the intent; the browser never
+	// sees it. STRICT: the form offers only the methods the target supports.
+	Routing *RoutingPin `json:"routing,omitempty"`
 }
 
 // Bounds of an EnabledInstallments entry.
@@ -135,6 +144,11 @@ func (r IntentRequest) check(label string) error {
 	}
 	if e := validateEnabledInstallments(r.EnabledInstallments); e != nil {
 		return e
+	}
+	if r.Routing != nil {
+		if e := r.Routing.validate("routing"); e != nil {
+			return e
+		}
 	}
 	u, e := url.Parse(r.CallbackURL)
 	if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
@@ -250,7 +264,36 @@ func (p *PaymentClient) Refund(ctx context.Context, id string, amount *string, r
 	return p.mutation(ctx, "refund", id, amount, reason, key)
 }
 
-// Void releases an authorization; it does not refund a captured payment.
+// Result codes of Void on a PROCESSING payment with an open request waiting
+// for the buyer (Request to Pay approval — also DENIZBANK_REQUEST_TO_PAY —,
+// bank transfer instruction, QR): the request is cancelled through the
+// shared cancellation and the code (the envelope's code in
+// Response.Envelope, or APIError.Code when the answer is not 2xx) is the
+// result. Follow the final state with Get or the webhook.
+const (
+	// PaymentPendingActionCancelled: the request was closed, no money moved;
+	// the payment is FAILED.
+	PaymentPendingActionCancelled = "payment.pending_action.cancelled"
+	// PaymentPendingActionAlreadyCompleted: the buyer paid during the
+	// cancellation; the payment is CAPTURED.
+	PaymentPendingActionAlreadyCompleted = "payment.pending_action.already_completed"
+	// PaymentPendingActionNotCancellable: the provider does not withdraw the
+	// request now; it stays open (the buyer can reject it in their bank).
+	PaymentPendingActionNotCancellable = "payment.pending_action.not_cancellable"
+	// PaymentPendingActionCancelUnconfirmed: the result is being verified;
+	// the payment is NEEDS_RECONCILIATION.
+	PaymentPendingActionCancelUnconfirmed = "payment.pending_action.cancel_unconfirmed"
+	// PaymentPendingActionNotOpen: nothing is open; try again in a few
+	// seconds.
+	PaymentPendingActionNotOpen = "payment.pending_action.not_open"
+	// PaymentPendingActionBusy: the request is being processed; try again in
+	// a few seconds.
+	PaymentPendingActionBusy = "payment.pending_action.busy"
+)
+
+// Void releases an authorization; it does not refund a captured payment. On
+// a PROCESSING payment with an open request waiting for the buyer it cancels
+// that request; the code is one of PaymentPendingAction*.
 func (p *PaymentClient) Void(ctx context.Context, id, key string) (*Response, error) {
 	id, e := idPath(id)
 	if e != nil {
@@ -294,7 +337,9 @@ func (p *PaymentClient) mutation(ctx context.Context, action, id string, amount 
 // leg is a mobileBilling, wallet or promissoryNote method (SplitLegBlockFields)
 // with exactly its own block, including providerCode, and no card fields;
 // MEAL_CARD, OPEN_BANKING, SHOPPING_LOAN and BANK_TRANSFER cannot be legs. A
-// promissory-note leg gives noteCount, not a schedule.
+// promissory-note leg gives noteCount, not a schedule. legs[].routing (a
+// RoutingPin or the same JSON object) pins one leg to a provider and/or one
+// of your connections; a non-card leg's providerCode must equal it.
 //
 // The body takes SplitPaymentFields only. The order details are required:
 // buyer, billingAddress and at least one basketItems entry; shippingAddress
@@ -403,5 +448,5 @@ func validatePaymentBody(path string, body []byte) error {
 	if path == directMethodPaymentPath {
 		return validateDirectMethodPayment(body)
 	}
-	return nil
+	return validateRoutingJSON(body)
 }

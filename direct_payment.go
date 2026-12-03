@@ -19,6 +19,7 @@ var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
 // returns the request for chaining; the first invalid value is kept and
 // reported by Body and DirectMethodPayment, before any request is sent.
 type DirectMethodPaymentRequest struct {
+	rewardSelection           map[string]any
 	amount, currency, orderID string
 	method                    string
 	block                     map[string]any
@@ -35,6 +36,7 @@ type DirectMethodPaymentRequest struct {
 	shippingAddress           *Address
 	basketItems               []BasketItem
 	metadata                  map[string]any
+	routing                   *RoutingPin
 	err                       error
 }
 
@@ -158,6 +160,15 @@ func (r *DirectMethodPaymentRequest) WithCard(card map[string]any) *DirectMethod
 
 // WithForce3D is card only; true charges with 3D Secure and the response
 // carries a REDIRECT action.
+// WithCardRewardSelection attaches the buyer-approved reward amount.
+func (r *DirectMethodPaymentRequest) WithCardRewardSelection(selectionID, amountMinor string) *DirectMethodPaymentRequest {
+	if !validMinor(amountMinor, true, false) || len(selectionID) != 36 {
+		return r.fail(invalid("invalid reward selection"))
+	}
+	r.rewardSelection = map[string]any{"selectionId": selectionID, "amountMinor": amountMinor}
+	return r
+}
+
 func (r *DirectMethodPaymentRequest) WithForce3D(value bool) *DirectMethodPaymentRequest {
 	r.force3D = &value
 	return r
@@ -251,6 +262,21 @@ func (r *DirectMethodPaymentRequest) WithBasketItems(items []BasketItem) *Direct
 	return r
 }
 
+// WithRouting pins the payment to a provider and/or one of your connections.
+// Card: STRICT uses only the target (422 payment.routing.pin_not_eligible
+// when it cannot take the payment, nothing is charged); PREFER (default)
+// falls back to normal routing. Other methods: the block's providerCode stays
+// strict and must equal pin.ProviderCode when both are given; the mode
+// applies to the connection choice. Not for BANK_TRANSFER. A pinned payment's
+// response carries data.routing (Response.RoutingResult).
+func (r *DirectMethodPaymentRequest) WithRouting(pin RoutingPin) *DirectMethodPaymentRequest {
+	if err := pin.validate("routing"); err != nil {
+		return r.fail(err)
+	}
+	r.routing = &pin
+	return r
+}
+
 // WithMetadata sets merchant metadata.
 func (r *DirectMethodPaymentRequest) WithMetadata(value map[string]any) *DirectMethodPaymentRequest {
 	r.metadata = maps.Clone(value)
@@ -291,12 +317,24 @@ func (r *DirectMethodPaymentRequest) Body() (map[string]any, error) {
 			return nil, err
 		}
 	}
+	if r.routing != nil {
+		blockProvider := ""
+		if r.method != PaymentMethodCard {
+			blockProvider, _ = block["providerCode"].(string)
+		}
+		if err := checkRoutingFor(*r.routing, "routing", r.method, blockProvider); err != nil {
+			return nil, err
+		}
+	}
 	blockName, _ := BlockNameOf(r.method)
 	body := map[string]any{"paymentMethod": r.method, "amount": r.amount, "currency": r.currency, "orderId": r.orderID, blockName: block}
 	set := func(key, value string) {
 		if value != "" {
 			body[key] = value
 		}
+	}
+	if r.rewardSelection != nil {
+		body["cardRewardSelection"] = maps.Clone(r.rewardSelection)
 	}
 	set("installmentQuoteToken", r.installmentQuoteToken)
 	set("callbackUrl", r.callbackURL)
@@ -328,6 +366,9 @@ func (r *DirectMethodPaymentRequest) Body() (map[string]any, error) {
 	}
 	if r.metadata != nil {
 		body["metadata"] = maps.Clone(r.metadata)
+	}
+	if r.routing != nil {
+		body["routing"] = *r.routing
 	}
 	return body, nil
 }

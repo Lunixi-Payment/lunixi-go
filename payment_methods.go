@@ -98,12 +98,12 @@ var (
 var directMethodPaymentFieldsWithoutBlocks = []string{
 	"paymentMethod", "amount", "currency", "orderId", "paymentChannel", "paymentGroup", "callbackUrl", "locale",
 	"description", "customerId", "preauth", "buyer", "shippingAddress", "billingAddress", "basketItems", "card",
-	"installment", "installmentQuoteToken", "force3D", "metadata",
+	"installment", "installmentQuoteToken", "force3D", "cardRewardSelection", "routing", "metadata",
 }
 
 var methodBlockFields = []string{"mobileBilling", "wallet", "promissoryNote", "mealCard", "openBanking", "shoppingLoan", "bankTransfer"}
 
-var cardOnlyFields = []string{"card", "installment", "installmentQuoteToken", "force3D"}
+var cardOnlyFields = []string{"card", "installment", "installmentQuoteToken", "force3D", "cardRewardSelection"}
 
 var paymentActionConfirmFields = []string{"otp", "consentAccepted", "fields"}
 
@@ -335,6 +335,17 @@ func validateDirectMethodPayment(body []byte) error {
 	if !ok {
 		return invalid("direct method payment body must be an object")
 	}
+	if raw, exists := payload["cardRewardSelection"]; exists {
+		selection, ok := raw.(map[string]any)
+		if !ok {
+			return invalid("invalid reward selection")
+		}
+		amount, ok := selection["amountMinor"].(string)
+		id, idOK := selection["selectionId"].(string)
+		if !ok || !validMinor(amount, true, false) || !idOK || len(id) != 36 {
+			return invalid("invalid reward selection")
+		}
+	}
 	allowed := DirectMethodPaymentFields()
 	for _, key := range sortedKeys(payload) {
 		if !slices.Contains(allowed, key) {
@@ -401,6 +412,13 @@ func validateDirectMethodPayment(body []byte) error {
 		if err = validateShoppingLoanBasketSize(len(items)); err != nil {
 			return err
 		}
+	}
+	blockProvider := ""
+	if method != PaymentMethodCard {
+		blockProvider, _ = block["providerCode"].(string)
+	}
+	if err = validateRoutingMember(payload, "routing", method, blockProvider); err != nil {
+		return err
 	}
 	for _, field := range []string{"preauth", "force3D"} {
 		if raw, has := payload[field]; has {

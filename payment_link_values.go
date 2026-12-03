@@ -131,6 +131,15 @@ var paymentLinkSpecFields = []string{
 	"metadata",
 }
 
+// paymentLinkCreateOnlyFields may be sent on create besides
+// paymentLinkSpecFields: environment. An update does not take it. The routing
+// pin of a link is checkout.routing (create and update).
+var paymentLinkCreateOnlyFields = []string{"environment"}
+
+// PaymentLinkCreateOnlyFields returns a copy of the fields a create body may
+// carry besides PaymentLinkSpecFields (environment).
+func PaymentLinkCreateOnlyFields() []string { return slices.Clone(paymentLinkCreateOnlyFields) }
+
 // paymentLinkImmutableFields are fixed when a link is created.
 var paymentLinkImmutableFields = []string{"usage", "amountMode", "currency"}
 

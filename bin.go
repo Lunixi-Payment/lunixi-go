@@ -48,6 +48,11 @@ type InstallmentOptionsRequest struct {
 	// IntentRequest.EnabledInstallments: integers 1–36, no duplicates, 1
 	// included; nil means no restriction. Sent in ascending order.
 	EnabledInstallments []int `json:"enabledInstallments,omitempty"`
+	// Routing is the same pin you will charge with: the table is computed for
+	// the pinned target (STRICT: only the installments it is authorized for)
+	// and the quote token is bound to the pin; another pin answers 422
+	// installment.quote.pin_mismatch.
+	Routing *RoutingPin `json:"routing,omitempty"`
 }
 
 func (r InstallmentOptionsRequest) body() (InstallmentOptionsRequest, error) {
@@ -81,6 +86,11 @@ func (r InstallmentOptionsRequest) body() (InstallmentOptionsRequest, error) {
 	}
 	if r.EnabledInstallments != nil {
 		r.EnabledInstallments = slices.Sorted(slices.Values(r.EnabledInstallments))
+	}
+	if r.Routing != nil {
+		if e := r.Routing.validate("routing"); e != nil {
+			return r, e
+		}
 	}
 	return r, nil
 }

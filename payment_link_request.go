@@ -167,10 +167,18 @@ type PaymentLinkReminders struct {
 // PaymentMethods is a subset of your form settings (empty = your form
 // settings) and EnabledInstallments follows IntentRequest.EnabledInstallments
 // (nil or empty = no restriction).
+//
+// Routing pins every payment of the link to a provider and/or one of your
+// connections (see RoutingPin); the payment page never shows it. Update
+// changes it with the whole checkout. The connection must be in the link's
+// environment (otherwise 400 payment.routing.pin_mismatch, details.mismatch
+// ENVIRONMENT). A target in maintenance or inactive does not stop the link:
+// a STRICT pin is checked when the buyer pays.
 type PaymentLinkCheckout struct {
-	RequireThreeDs      bool     `json:"requireThreeDs"`
-	PaymentMethods      []string `json:"paymentMethods"`
-	EnabledInstallments []int    `json:"enabledInstallments,omitempty"`
+	RequireThreeDs      bool        `json:"requireThreeDs"`
+	PaymentMethods      []string    `json:"paymentMethods"`
+	EnabledInstallments []int       `json:"enabledInstallments,omitempty"`
+	Routing             *RoutingPin `json:"routing,omitempty"`
 }
 
 // PaymentLinkSendRequest is the body of PaymentLinks.Send. Without
@@ -288,6 +296,11 @@ func (c PaymentLinkCheckout) normalized() (PaymentLinkCheckout, error) {
 	if c.PaymentMethods == nil {
 		c.PaymentMethods = []string{}
 	}
+	if c.Routing != nil {
+		if e := c.Routing.validate("checkout.routing"); e != nil {
+			return c, e
+		}
+	}
 	if len(c.EnabledInstallments) == 0 {
 		c.EnabledInstallments = nil
 		return c, nil
@@ -345,9 +358,45 @@ func paymentLinkUpdateBody(expectedRowVersion int64, changes map[string]any) (or
 				return nil, invalid(key + " must be an RFC 3339 time or nil")
 			}
 		}
+		if key == "checkout" && value != nil {
+			checkout, e := checkoutChange(value)
+			if e != nil {
+				return nil, e
+			}
+			value = checkout
+		}
 		body = append(body, member{key: key, value: value})
 	}
 	return body, nil
+}
+
+// checkoutChange checks a checkout of an update (a PaymentLinkCheckout or a
+// JSON object): its routing, when given, is a routing pin.
+func checkoutChange(value any) (any, error) {
+	switch v := value.(type) {
+	case PaymentLinkCheckout:
+		return v.normalized()
+	case *PaymentLinkCheckout:
+		if v == nil {
+			return nil, nil
+		}
+		return v.normalized()
+	}
+	generic, err := toGeneric(value)
+	if err != nil {
+		return nil, err
+	}
+	if object, ok := generic.(map[string]any); ok {
+		if routing, has := object["routing"]; has {
+			if routing == nil {
+				return nil, invalid("checkout.routing must be an object; leave it out for no pin")
+			}
+			if _, e := routingPinOf(routing, "checkout.routing"); e != nil {
+				return nil, e
+			}
+		}
+	}
+	return value, nil
 }
 
 // orderedObject is a JSON object whose keys keep the given order.

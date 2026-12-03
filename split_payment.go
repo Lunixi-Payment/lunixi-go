@@ -57,9 +57,9 @@ var splitLegBlockFields = []string{"mobileBilling", "wallet", "promissoryNote"}
 
 var splitPaymentFields = []string{"totalAmount", "currency", "ownerRef", "legs", "orderId", "ownerScope", "callbackUrl", "buyer", "billingAddress", "shippingAddress", "basketItems"}
 
-var splitPaymentLegFields = []string{"paymentMethod", "cardToken", "amount", "force3D", "installment", "installmentQuoteToken", "mobileBilling", "wallet", "promissoryNote"}
+var splitPaymentLegFields = []string{"paymentMethod", "cardToken", "card", "cardRewardSelection", "amount", "force3D", "installment", "installmentQuoteToken", "routing", "mobileBilling", "wallet", "promissoryNote"}
 
-var splitCardLegOnlyFields = []string{"cardToken", "force3D", "installmentQuoteToken"}
+var splitCardLegOnlyFields = []string{"cardToken", "card", "cardRewardSelection", "force3D", "installmentQuoteToken"}
 
 var listSplitPaymentsFilters = []string{"status", "currency", "createdFrom", "createdTo", "orderId", "ownerRef", "limit", "after"}
 
@@ -132,13 +132,50 @@ func validateSplitLegs(raw []byte) error {
 					return invalid(path + " is a card leg and cannot carry the " + block + " block")
 				}
 			}
+			if present(leg, "cardRewardSelection") {
+				selection, ok := leg["cardRewardSelection"].(map[string]any)
+				id, _ := selection["selectionId"].(string)
+				amount, _ := selection["amountMinor"].(string)
+				card, newCard := leg["card"].(map[string]any)
+				pan, _ := card["cardNumber"].(string)
+				if !ok || len(selection) != 2 || len(id) != 36 || !validMinor(amount, true, false) || !newCard || pan == "" || present(leg, "cardToken") || leg["force3D"] == true {
+					return invalid(path + ": reward selection requires a positive minor string and new-card 2D sale")
+				}
+			}
+			if err = validateRoutingLeg(leg, path, PaymentMethodCard, ""); err != nil {
+				return err
+			}
 			continue
 		}
 		if err = validateMethodLeg(leg, method, path); err != nil {
 			return err
 		}
+		code, _ := NormalizePaymentMethod(method)
+		blockName, _ := BlockNameOf(code)
+		block, _ := leg[blockName].(map[string]any)
+		blockProvider, _ := block["providerCode"].(string)
+		if err = validateRoutingLeg(leg, path, code, blockProvider); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// validateRoutingLeg checks legs[i].routing: the pin of one leg (a non-card
+// leg's providerCode must equal routing.providerCode).
+func validateRoutingLeg(leg map[string]any, path, method, blockProviderCode string) error {
+	value, has := leg["routing"]
+	if !has {
+		return nil
+	}
+	if value == nil {
+		return invalid(path + ".routing must be an object; leave it out for no pin")
+	}
+	pin, err := routingPinOf(value, path+".routing")
+	if err != nil {
+		return err
+	}
+	return checkRoutingFor(pin, path+".routing", method, blockProviderCode)
 }
 
 func validateMethodLeg(leg map[string]any, method, path string) error {

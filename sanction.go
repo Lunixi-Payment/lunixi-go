@@ -31,37 +31,62 @@ type SanctionClient struct{ client *Client }
 
 // ScreenName screens a person or organization: name, optional subjectType,
 // country, dateOfBirth, identifiers [{type, value}], riskDomains, mode,
-// threshold, customerReference.
-func (s *SanctionClient) ScreenName(ctx context.Context, request map[string]any) (json.RawMessage, error) {
-	return s.screen(ctx, "screenName", request)
+// threshold, customerReference, nationality, residenceCountry,
+// registrationCountry.
+//
+// nationality and residenceCountry (a person) and registrationCountry (an
+// organization) are ISO 3166-1 alpha-2 codes read only by the country risk
+// lists, never by name matching; the answer's jurisdictionRisk reports them
+// (ruleVersion, status, subjectCountries, matches, lists, effect,
+// decisionRaised). A field that does not apply to the subject type is refused with 400 sanction.screen_name.failed,
+// details.issues[].code FIELD_NOT_APPLICABLE_FOR_SUBJECT_TYPE; an invalid code likewise
+// NATIONALITY_INVALID, RESIDENCE_COUNTRY_INVALID or
+// REGISTRATION_COUNTRY_INVALID. A country on the FATF call-for-action list
+// turns an allow into a review (REVIEW_HIGH_RISK_JURISDICTION); a country
+// never blocks on its own.
+func (s *SanctionClient) ScreenName(ctx context.Context, request map[string]any, opts ...SanctionScreeningOptions) (json.RawMessage, error) {
+	return s.screenKeyed(ctx, opts, "screenName", request)
 }
 
 // ScreenWallet screens a crypto wallet address (exact match against the
 // listed addresses): walletAddress, optional chain, mode, customerReference.
-func (s *SanctionClient) ScreenWallet(ctx context.Context, request map[string]any) (json.RawMessage, error) {
-	return s.screen(ctx, "screenWallet", request)
+func (s *SanctionClient) ScreenWallet(ctx context.Context, request map[string]any, opts ...SanctionScreeningOptions) (json.RawMessage, error) {
+	return s.screenKeyed(ctx, opts, "screenWallet", request)
+}
+
+// ScreenWebsite screens a website or host against the websites of the active
+// list publication: website (a URL or host, at most 2048 characters),
+// optional customerReference. The host is compared in canonical form (lower
+// case, punycode, no www., port or path): a hit (hits[]) is the listed host
+// itself (matchType EXACT_HOST) or a subdomain of it (PARENT_DOMAIN). The
+// answer carries screeningRequestId, website, domain (the compared host),
+// matched, riskScore, decision (review or allow, never a block), hits,
+// publicationId, publicationRevision, coverageStatus and evidenceRef.
+// opts may carry the Idempotency-Key (SanctionScreeningOptions).
+func (s *SanctionClient) ScreenWebsite(ctx context.Context, request map[string]any, opts ...SanctionScreeningOptions) (json.RawMessage, error) {
+	return s.screenKeyed(ctx, opts, "screenWebsite", request)
 }
 
 // ScreenAccount screens a bank account / IBAN against your own deny list and
 // account risk data (no list publication): accountValue, accountScheme,
 // optional providerCode, productChannel, customerReference.
-func (s *SanctionClient) ScreenAccount(ctx context.Context, request map[string]any) (json.RawMessage, error) {
-	return s.screen(ctx, "screenAccount", request)
+func (s *SanctionClient) ScreenAccount(ctx context.Context, request map[string]any, opts ...SanctionScreeningOptions) (json.RawMessage, error) {
+	return s.screenKeyed(ctx, opts, "screenAccount", request)
 }
 
 // ScreenTransaction screens every party and account of a transaction
 // against one list publication; parties [{name, …}] or accounts
 // [{accountType, value, …}] (at least one of them).
-func (s *SanctionClient) ScreenTransaction(ctx context.Context, request map[string]any) (json.RawMessage, error) {
-	return s.screen(ctx, "screenTransaction", request)
+func (s *SanctionClient) ScreenTransaction(ctx context.Context, request map[string]any, opts ...SanctionScreeningOptions) (json.RawMessage, error) {
+	return s.screenKeyed(ctx, opts, "screenTransaction", request)
 }
 
 // ScreenPublicProcurementBan screens public procurement debarment lists by
 // entityName, tckn or vkn (at least one). The Turkish procurement list is not
 // published, so coverageStatus is PARTIAL and uncoveredSources names it: no
 // match is not a clean result for it.
-func (s *SanctionClient) ScreenPublicProcurementBan(ctx context.Context, request map[string]any) (json.RawMessage, error) {
-	return s.screen(ctx, "screenPublicProcurementBan", request)
+func (s *SanctionClient) ScreenPublicProcurementBan(ctx context.Context, request map[string]any, opts ...SanctionScreeningOptions) (json.RawMessage, error) {
+	return s.screenKeyed(ctx, opts, "screenPublicProcurementBan", request)
 }
 
 // ScreenAdverseMedia screens adverse media. It runs only when your
@@ -233,6 +258,46 @@ func IsClearScreening(result json.RawMessage) bool {
 
 // ── Route invoker ────────────────────────────────────────────────────────
 
+// SanctionScreeningOptions are the options of the name, wallet, website,
+// account, transaction and public procurement ban screenings. IdempotencyKey
+// is sent as the Idempotency-Key header (8–120 printable ASCII characters
+// without spaces; the gateway answers 400 sanction.idempotency_key.invalid
+// otherwise); nothing is sent when it is empty.
+type SanctionScreeningOptions struct {
+	IdempotencyKey string
+}
+
+// screenKeyed sends a screening with the optional Idempotency-Key of opts.
+func (s *SanctionClient) screenKeyed(ctx context.Context, opts []SanctionScreeningOptions, name string, request map[string]any) (json.RawMessage, error) {
+	key := ""
+	for _, opt := range opts {
+		if opt.IdempotencyKey != "" {
+			key = strings.TrimSpace(opt.IdempotencyKey)
+		}
+	}
+	if key == "" {
+		return s.screen(ctx, name, request)
+	}
+	if !validSanctionScreeningKey(key) {
+		return nil, invalid("IdempotencyKey of a screening must be 8–120 printable ASCII characters without spaces")
+	}
+	r, err := s.callAs(ctx, name, nil, nil, request, "", key)
+	if err != nil {
+		return nil, err
+	}
+	return screeningData(r)
+}
+
+// validSanctionScreeningKey applies the key format of the sanction
+// screenings: 8–120 printable ASCII characters without spaces.
+func validSanctionScreeningKey(key string) bool { return len(key) >= 8 && safeHeader(key, 120) }
+
+// sanctionScreeningRoute reports whether the path is a sanction screening
+// that takes an optional Idempotency-Key.
+func sanctionScreeningRoute(path string) bool {
+	return strings.HasPrefix(path, "/api/v1/sanction/screening/") || path == "/api/v1/sanction/intelligence/public-procurement-ban"
+}
+
 func (s *SanctionClient) screen(ctx context.Context, name string, request map[string]any) (json.RawMessage, error) {
 	r, err := s.call(ctx, name, nil, nil, request)
 	if err != nil {
@@ -260,12 +325,29 @@ func (s *SanctionClient) page(ctx context.Context, name string, params map[strin
 // call sends one route of SanctionRoutes. The body and query are checked
 // against the route before anything leaves the process.
 func (s *SanctionClient) call(ctx context.Context, name string, params map[string]string, query, body map[string]any) (*Response, error) {
+	return s.callAs(ctx, name, params, query, body, "", "")
+}
+
+// callAs is call with the X-Actor-Id and Idempotency-Key of the routes that
+// take them (Route.ActorID, Route.IdempotencyKey).
+func (s *SanctionClient) callAs(ctx context.Context, name string, params map[string]string, query, body map[string]any, actorID, idempotencyKey string) (*Response, error) {
 	route := sanctionRoutes[name]
+	request := Request{Method: route.Method}
+	if route.ActorID {
+		actorID = strings.TrimSpace(actorID)
+		if !actorIDPattern.MatchString(actorID) {
+			return nil, invalid("actorID (X-Actor-Id) is required: the person in your organization acting, 1–64 characters of letters, digits and . _ @ + -")
+		}
+		request.ActorID = actorID
+	}
+	if route.IdempotencyKey || (route.Screening && idempotencyKey != "") {
+		request.IdempotencyKey = idempotencyKey
+	}
 	path, err := fillRoutePath(route.Path, params)
 	if err != nil {
 		return nil, err
 	}
-	request := Request{Method: route.Method, Path: path}
+	request.Path = path
 	if query != nil {
 		if request.Query, err = routeQuery(name, route.Query, query); err != nil {
 			return nil, err
@@ -278,7 +360,8 @@ func (s *SanctionClient) call(ctx context.Context, name string, params map[strin
 		}
 		request.Body = payload
 	}
-	return s.client.Do(ctx, request)
+	// The bulk screening erasure carries its reason in a DELETE body.
+	return s.client.send(ctx, request, sendOptions{deleteBody: route.Method == "DELETE"})
 }
 
 // sanctionBody checks a body against its route: nil members are dropped;

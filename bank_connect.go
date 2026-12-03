@@ -22,10 +22,11 @@ import (
 // happen in the Lunixi dashboard only. Another organisation's or the other
 // environment's record is 404, the same as a record that does not exist.
 //
-// Money movement lives on two sub-clients, available when the connection
-// offers it (capabilities OUTGOING_TRANSFER / FX_EXCHANGE): Transfers and
-// FX. They need the bank-connect:transfer scope and a key with an IP
-// allowlist.
+// Money movement lives on sub-clients, available when the connection offers
+// it (capabilities OUTGOING_TRANSFER / FX_EXCHANGE): Transfers,
+// TransferRecipients and FX. They need the bank-connect:transfer scope and a
+// key with an IP allowlist. The bank's merchant (POS) records of a
+// connection with POS_ACQUIRING are read on PosAccounts.
 //
 // Filters are maps checked against BankConnectFilters before anything is
 // sent: an unknown filter, a value outside its set, a limit outside 1–100,
@@ -37,12 +38,22 @@ type BankConnectClient struct {
 	client *Client
 	// Transfers sends outgoing transfers from a connected account.
 	Transfers *BankTransferClient
+	// TransferRecipients manages your saved transfer recipients.
+	TransferRecipients *BankTransferRecipientClient
 	// FX exchanges currency between two of your accounts on one connection.
 	FX *BankFXClient
+	// PosAccounts reads your merchant (POS) records at a connected bank.
+	PosAccounts *BankPosClient
 }
 
 func newBankConnectClient(c *Client) *BankConnectClient {
-	return &BankConnectClient{client: c, Transfers: &BankTransferClient{client: c}, FX: &BankFXClient{client: c}}
+	return &BankConnectClient{
+		client:             c,
+		Transfers:          &BankTransferClient{client: c},
+		TransferRecipients: &BankTransferRecipientClient{client: c},
+		FX:                 &BankFXClient{client: c},
+		PosAccounts:        &BankPosClient{client: c},
+	}
 }
 
 // ListBanks lists the bank catalogue: whether each bank can be connected and

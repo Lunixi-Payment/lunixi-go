@@ -282,7 +282,9 @@ Requests and filters are maps checked against `WalletRoutes()` (the same route t
 
 `client.BankConnect` reads your connected bank accounts: `ListBanks`, `ListConnections` / `GetConnection`, `ListAccounts` / `GetAccount`, `ListBalances`, `ListTransactions` / `GetTransaction` (each list with an `Iterate…` form) and `RequestSync`. Connecting a bank happens in the Lunixi dashboard only. Filters are checked against `BankConnectFilters()` before sending: known filters only, values from their sets, `limit` 1–100, at most 100 account ids, minor-unit text amounts with `minAmountMinor` ≤ `maxAmountMinor`, `bookedTo` only with `bookedFrom`, and at most 92 days between them.
 
-`client.BankConnect.Transfers` (`ListPurposes`, `Create`, `List` / `Iterate`, `Get`) and `client.BankConnect.FX` (`ListRates`, `CreateQuote`, `CreateOrder`, `ListOrders` / `IterateOrders`, `GetOrder`) move money on connections that offer it; they need the `bank-connect:transfer` scope and a key with an IP allowlist. Bodies are checked against `BankTransferRoutes()`.
+`client.BankConnect.PosAccounts` reads the bank's merchant (POS) records on connections with `BankCapabilityPosAcquiring`: `ListAccounts` / `GetAccount`, `ListTerminals`, `ListTransactions` (`from`/`to` at most 92 days apart), `ListStatement` (value dates `YYYY-MM-DD`), `GetDaySummary` and `RequestSync` (each list with an `Iterate…` form). Filters are checked against `BankPosFilters()`; `ParseBankPosDayClosed` reads the `BankPosEventDayClosed` webhook (`bank_pos.day_closed`).
+
+`client.BankConnect.Transfers` (`ListPurposes`, `Preview`, `Create`, `List` / `Iterate`, `Get`), `client.BankConnect.TransferRecipients` (`List` / `Iterate`, `Create`, `Update`, `Delete`) and `client.BankConnect.FX` (`ListRates`, `CreateQuote`, `CreateOrder`, `ListOrders` / `IterateOrders`, `GetOrder`) move money on connections that offer it; they need the `bank-connect:transfer` scope and a key with an IP allowlist. Bodies are checked against `BankTransferRoutes()`. A transfer or a preview names exactly one receiver: `receiverIban` (with `receiverName`), `recipientId` (a saved recipient) or `receiverAccountId` (your own account on the same connection).
 
 ```go
 result, err := client.BankConnect.Transfers.Create(ctx, map[string]any{
@@ -308,6 +310,19 @@ if err == nil && lunixi.IsClearScreening(result) {
 ```
 
 Screening returns matches, not verdicts. `IsClearScreening` is true only without any match, hit or blocking flag and, where coverage is reported, with `coverageStatus` `COMPLETE`; `PARTIAL`, `DEGRADED` or missing coverage is never clear. A screening that could not run (HTTP 503, or a 2xx whose status is not `success`) is an `*APIError`, never an empty result.
+
+Country risk: `ScreenName` also takes `nationality`, `residenceCountry` (a person) and `registrationCountry` (an organization), ISO 3166-1 alpha-2, compared only with the country risk lists and never read by name matching. The answer's `jurisdictionRisk` holds `ruleVersion`, `status` (`SanctionJurisdictionRiskStatus…`), `subjectCountries`, `matches`, `lists`, `effect` and `decisionRaised`. A country on the FATF call-for-action list turns an `allow` into a `review` (`REVIEW_HIGH_RISK_JURISDICTION`); the FATF increased-monitoring list and the EU high-risk third countries are information only; a country never blocks. A field that does not apply to the subject type, or an invalid code, is refused with 400 `sanction.screen_name.failed` (`details.issues[].code`: `FIELD_NOT_APPLICABLE_FOR_SUBJECT_TYPE`, `NATIONALITY_INVALID`, `RESIDENCE_COUNTRY_INVALID`, `REGISTRATION_COUNTRY_INVALID`). Bulk rows take the same three fields.
+
+```go
+site, err := client.Sanction.ScreenWebsite(ctx, map[string]any{"website": "https://www.example.com/path"},
+    lunixi.SanctionScreeningOptions{IdempotencyKey: "site-check-cust-42"})
+// domain: the compared host; hits[].matchType: lunixi.SanctionWebsiteMatchExactHost or SanctionWebsiteMatchParentDomain;
+// decision: review or allow (never a block)
+```
+
+Webhook `SanctionEventMonitoringJurisdictionRiskFound` (`sanction.monitoring.jurisdiction_risk_found`): a monitored subject's country entered the FATF call-for-action list.
+
+`ScreenName`, `ScreenWallet`, `ScreenWebsite`, `ScreenAccount`, `ScreenTransaction` and `ScreenPublicProcurementBan` take an optional `SanctionScreeningOptions{IdempotencyKey}`, sent as the `Idempotency-Key` header (8–120 printable ASCII characters without spaces; otherwise 400 `sanction.idempotency_key.invalid`); without it no header is sent. A bulk row read with `GetBatchResultRow` may carry `jurisdictionRisk[]` (`field`, `country`, `listCode`, `listName`, `effect`, `listDate`); the rows of `ListBatchResults` do not.
 
 ## Insurance
 
@@ -423,3 +438,7 @@ Run that audit in both modules. CI checks Go 1.26/1.27, formatting, vet, the rac
 The source example defines `RenderCheckoutHTML(token, nonce)` and `HostedCheckoutURL(paymentPageUrl)` in [presentation.go](https://github.com/Lunixi-Payment/lunixi-go/blob/main/examples/checkout/presentation.go). Copy/adapt these helpers inside your existing authorized, CSRF-protected merchant controller. The CLI defaults to `LUNIXI_CHECKOUT_MODE=embedded`; `hosted` validates the backend URL. It renders/validates internally and intentionally prints neither HTML, token nor URL. These example functions are not new SDK client methods.
 
 Before upgrading from 0.x, follow [the migration guide](MIGRATION-1.0.md).
+
+### Card rewards
+
+See [Card rewards](docs/card-rewards.md) for signed balance queries, approved reward selections on direct or split payments, and allocation reporting.

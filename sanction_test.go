@@ -39,7 +39,7 @@ func TestSanctionScreenNameBody(t *testing.T) {
 func TestSanctionRefusesBeforeSending(t *testing.T) {
 	cases := map[string]func(*Client) error{
 		"unknown field": func(c *Client) error {
-			_, err := c.Sanction.ScreenName(context.Background(), map[string]any{"name": "Ada", "nationality": "TR"})
+			_, err := c.Sanction.ScreenName(context.Background(), map[string]any{"name": "Ada", "nickname": "Ada"})
 			return err
 		},
 		"missing name": func(c *Client) error {
