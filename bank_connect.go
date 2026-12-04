@@ -28,6 +28,13 @@ import (
 // key with an IP allowlist. The bank's merchant (POS) records of a
 // connection with POS_ACQUIRING are read on PosAccounts.
 //
+// A bank lists its providers (providers[]: providerCode, displayName, kind,
+// capabilities, onboardingMode, recommended; the recommended one first) and
+// a connection names its provider (providerCode, providerDisplayName) and
+// the status of each capability (capabilityStatus[]: capability, status,
+// reason, since; BankCapabilityStatus*). Choosing or changing the provider
+// and turning capabilities on or off happen in the Lunixi dashboard only.
+//
 // Filters are maps checked against BankConnectFilters before anything is
 // sent: an unknown filter, a value outside its set, a limit outside 1–100,
 // more than 100 account ids, an amount that is not minor-unit text, a

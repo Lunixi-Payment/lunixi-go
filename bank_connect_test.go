@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -497,5 +498,61 @@ func TestBankConnectWebhookData(t *testing.T) {
 	payment := productWebhook(t, `{"id":"evt-1","type":"payment.bank_transfer.underpaid","data":{"amountMinor":"100"}}`)
 	if _, err = ParseBankTransferWebhook(payment); !errors.Is(err, ErrWebhook) {
 		t.Fatalf("payment event read as a bank transfer: %v", err)
+	}
+}
+
+func TestBankConnectionProviderChangedWebhook(t *testing.T) {
+	changed := productWebhook(t, `{"id":"evt-1","type":"bank_connection.provider_changed","data":{"previousConnectionId":"con-1","connectionId":"con-2","bankEftCode":"0134","bankName":"Bank","previousProviderCode":"PROVIDER_A","providerCode":"PROVIDER_B","providerDisplayName":"Provider B","status":"ACTIVE","accountLinks":[{"fromAccountId":"acc-1","toAccountId":"acc-2","matchedBy":"IBAN"},{"fromAccountId":"acc-3","toAccountId":"acc-4","matchedBy":"FUTURE_RULE"}],"changedAt":"2026-12-04T10:00:00.000Z"}}`)
+	data, err := ParseBankConnectionProviderChanged(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data.PreviousConnectionID != "con-1" || data.ConnectionID != "con-2" || data.PreviousProviderCode != "PROVIDER_A" || data.ProviderCode != "PROVIDER_B" || data.Status != BankConnectionStatusActive || data.ChangedAt != "2026-12-04T10:00:00.000Z" {
+		t.Fatalf("data %+v", data)
+	}
+	want := []BankConnectionAccountLink{{FromAccountID: "acc-1", ToAccountID: "acc-2", MatchedBy: BankAccountLinkMatchedByIBAN}, {FromAccountID: "acc-3", ToAccountID: "acc-4", MatchedBy: "FUTURE_RULE"}}
+	if !slices.Equal(data.AccountLinks, want) {
+		t.Fatalf("account links %+v", data.AccountLinks)
+	}
+	nulls := productWebhook(t, `{"id":"evt-1","type":"bank_connection.provider_changed","data":{"previousConnectionId":"con-1","connectionId":"con-2","bankEftCode":"0134","bankName":null,"previousProviderCode":"PROVIDER_A","providerCode":"PROVIDER_B","providerDisplayName":null,"status":"PENDING_SETUP","accountLinks":[],"changedAt":"2026-12-04T10:00:00.000Z"}}`)
+	if data, err = ParseBankConnectionProviderChanged(nulls); err != nil || data.BankName != "" || data.ProviderDisplayName != "" || len(data.AccountLinks) != 0 {
+		t.Fatalf("null fields: %+v %v", data, err)
+	}
+	missing := productWebhook(t, `{"id":"evt-1","type":"bank_connection.provider_changed","data":{"previousConnectionId":"con-1","providerCode":"PROVIDER_B"}}`)
+	if _, err = ParseBankConnectionProviderChanged(missing); !errors.Is(err, ErrWebhook) {
+		t.Fatalf("missing connectionId: %v", err)
+	}
+	links := productWebhook(t, `{"id":"evt-1","type":"bank_connection.provider_changed","data":{"previousConnectionId":"con-1","connectionId":"con-2","providerCode":"PROVIDER_B","accountLinks":{"fromAccountId":"acc-1"}}}`)
+	if _, err = ParseBankConnectionProviderChanged(links); !errors.Is(err, ErrWebhook) {
+		t.Fatalf("accountLinks not a list: %v", err)
+	}
+	if _, err = ParseBankTransferWebhook(changed); !errors.Is(err, ErrWebhook) {
+		t.Fatalf("a connection event read as a transfer: %v", err)
+	}
+	pos := productWebhook(t, `{"id":"evt-1","type":"bank_pos.day_closed","data":{"acquiringAccountId":"pa-1"}}`)
+	if _, err = ParseBankConnectionProviderChanged(pos); !errors.Is(err, ErrWebhook) {
+		t.Fatalf("a POS event read as a connection event: %v", err)
+	}
+}
+
+func TestBankConnectProviderAndCapabilityValues(t *testing.T) {
+	if !slices.Equal(BankConnectionEventTypes(), []string{"bank_connection.provider_changed"}) || BankConnectionEventPattern != "bank_connection.*" {
+		t.Fatalf("connection events %v %s", BankConnectionEventTypes(), BankConnectionEventPattern)
+	}
+	if !slices.Equal(BankProviderKinds(), []string{"BANK_DIRECT", "AGGREGATOR", "SIMULATOR"}) || !slices.Equal(BankOnboardingModes(), []string{"MANUAL", "API"}) {
+		t.Fatalf("provider values %v %v", BankProviderKinds(), BankOnboardingModes())
+	}
+	if !slices.Equal(BankCapabilityStatuses(), []string{"ENABLED", "DISABLED", "SETUP_REQUIRED", "BANK_DENIED", "UNAVAILABLE"}) {
+		t.Fatalf("capability statuses %v", BankCapabilityStatuses())
+	}
+	if !slices.Equal(BankCapabilityStatusReasons(), []string{"merchant_disabled", "credential_fields", "signing_certificate", "provider_denied", "not_supported_by_provider"}) {
+		t.Fatalf("capability status reasons %v", BankCapabilityStatusReasons())
+	}
+	if !slices.Equal(BankAccountLinkMatchedByValues(), []string{"IBAN", "ACCOUNT_NUMBER"}) || BankConnectionStatusReasonProviderMigrated != "provider_migrated" {
+		t.Fatalf("matchedBy %v", BankAccountLinkMatchedByValues())
+	}
+	codes := []string{BankConnectErrorCapabilityDisabled, BankConnectErrorCapabilityInUseByCollection, BankConnectErrorProviderNotAvailable}
+	if !slices.Equal(codes, []string{"bank_connect.capability.disabled", "bank_connect.capability.in_use_by_collection", "bank_connect.connection.provider_not_available"}) {
+		t.Fatalf("error codes %v", codes)
 	}
 }

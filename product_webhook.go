@@ -6,8 +6,8 @@ import (
 	"slices"
 )
 
-// Readers of the bank-account, bank-transfer, POS account and insurance
-// webhook data.
+// Readers of the bank-account, bank-transfer, POS account, bank connection
+// and insurance webhook data.
 // Each takes an event verified by WebhookVerifier (a WebhookEvent can only be
 // built by the verifier), checks the event type from the signed body and
 // decodes data into a typed value. A type outside the product's events, an
@@ -75,6 +75,34 @@ type BankPosDayClosedData struct {
 	NetAmountMinor        string `json:"netAmountMinor"`
 	CommissionAmountMinor string `json:"commissionAmountMinor"`
 	Currency              string `json:"currency"`
+}
+
+// BankConnectionAccountLink pairs an account of the previous connection with
+// the same account on the new one.
+type BankConnectionAccountLink struct {
+	FromAccountID string `json:"fromAccountId"`
+	ToAccountID   string `json:"toAccountId"`
+	// MatchedBy is BankAccountLinkMatchedByIBAN or
+	// BankAccountLinkMatchedByAccountNumber.
+	MatchedBy string `json:"matchedBy"`
+}
+
+// BankConnectionProviderChangedData is the data of a
+// bank_connection.provider_changed webhook: the connection
+// PreviousConnectionID (now DISCONNECTED) was replaced by ConnectionID on
+// the provider ProviderCode.
+type BankConnectionProviderChangedData struct {
+	PreviousConnectionID string `json:"previousConnectionId"`
+	ConnectionID         string `json:"connectionId"`
+	BankEftCode          string `json:"bankEftCode"`
+	BankName             string `json:"bankName"`
+	PreviousProviderCode string `json:"previousProviderCode"`
+	ProviderCode         string `json:"providerCode"`
+	ProviderDisplayName  string `json:"providerDisplayName"`
+	// Status is the new connection's status (BankConnectionStatus*).
+	Status       string                      `json:"status"`
+	AccountLinks []BankConnectionAccountLink `json:"accountLinks"`
+	ChangedAt    string                      `json:"changedAt"`
 }
 
 // InsuranceProvider is the provider behind an insurance quote or order (for
@@ -188,6 +216,20 @@ func ParseBankPosDayClosed(event *WebhookEvent) (*BankPosDayClosedData, error) {
 	}
 	if !validMinor(data.NetAmountMinor, false, true) {
 		return nil, fmt.Errorf("%w: netAmountMinor must be minor-unit text", ErrWebhook)
+	}
+	return &data, nil
+}
+
+// ParseBankConnectionProviderChanged reads a verified
+// bank_connection.provider_changed event. An event without connectionId,
+// previousConnectionId or providerCode is ErrWebhook.
+func ParseBankConnectionProviderChanged(event *WebhookEvent) (*BankConnectionProviderChangedData, error) {
+	var data BankConnectionProviderChangedData
+	if err := decodeProductWebhook(event, BankConnectionEventTypes(), "bank connection", &data); err != nil {
+		return nil, err
+	}
+	if data.ConnectionID == "" || data.PreviousConnectionID == "" || data.ProviderCode == "" {
+		return nil, fmt.Errorf("%w: the bank connection webhook data does not match its schema", ErrWebhook)
 	}
 	return &data, nil
 }

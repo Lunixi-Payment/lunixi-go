@@ -8,7 +8,8 @@ import (
 
 // Bank accounts (/api/v1/bank-connect, product BANK_CONNECT): value sets,
 // query filters, the transfer, exchange and saved recipient route table, the
-// POS account values and webhook events.
+// POS account values, provider and capability status values, error codes
+// and webhook events.
 
 // Status of a bank connection. Data is read only while a connection is
 // ACTIVE or DEGRADED (DEGRADED: the last reads from the bank failed, so the
@@ -66,7 +67,11 @@ const (
 // What a bank or a connection offers (capabilities). OUTGOING_TRANSFER and
 // FX_EXCHANGE: the connection can send transfers (BankConnect.Transfers) and
 // exchange currency (BankConnect.FX). POS_ACQUIRING: the bank's merchant
-// (POS) records are read (BankConnect.PosAccounts); it cannot be turned off.
+// (POS) records are read (BankConnect.PosAccounts). A bank's capabilities
+// are those of its recommended provider; a connection's capabilities list
+// only the ENABLED ones (see capabilityStatus and BankCapabilityStatus*).
+// Every capability except ACCOUNT_LIST can be turned off in the Lunixi
+// dashboard.
 const (
 	BankCapabilityAccountList      = "ACCOUNT_LIST"
 	BankCapabilityBalance          = "BALANCE"
@@ -74,6 +79,79 @@ const (
 	BankCapabilityOutgoingTransfer = "OUTGOING_TRANSFER"
 	BankCapabilityFXExchange       = "FX_EXCHANGE"
 	BankCapabilityPosAcquiring     = "POS_ACQUIRING"
+)
+
+// Kind of a provider in a bank's providers (ListBanks): BANK_DIRECT (the
+// bank's own channel), AGGREGATOR (a channel that serves several banks) or
+// SIMULATOR (test environment). The field is absent when unknown; keep an
+// unlisted value as it is.
+const (
+	BankProviderKindBankDirect = "BANK_DIRECT"
+	BankProviderKindAggregator = "AGGREGATOR"
+	BankProviderKindSimulator  = "SIMULATOR"
+)
+
+// How a provider is set up (providers[].onboardingMode): MANUAL (the bank's
+// own application process) or API. The field is absent when unknown; keep an
+// unlisted value as it is.
+const (
+	BankOnboardingModeManual = "MANUAL"
+	BankOnboardingModeAPI    = "API"
+)
+
+// Status of one capability of a connection (capabilityStatus[].status of
+// ListConnections and GetConnection). ENABLED: in use (listed in
+// capabilities). DISABLED: you turned it off in the Lunixi dashboard.
+// SETUP_REQUIRED: the connection's credentials or signing certificate do not
+// cover it yet. BANK_DENIED: the bank refused this service. UNAVAILABLE: the
+// connection's provider does not offer it. Keep an unlisted value as it is.
+const (
+	BankCapabilityStatusEnabled       = "ENABLED"
+	BankCapabilityStatusDisabled      = "DISABLED"
+	BankCapabilityStatusSetupRequired = "SETUP_REQUIRED"
+	BankCapabilityStatusBankDenied    = "BANK_DENIED"
+	BankCapabilityStatusUnavailable   = "UNAVAILABLE"
+)
+
+// Why a capability is not ENABLED (capabilityStatus[].reason; absent on
+// ENABLED). merchant_disabled (DISABLED), credential_fields and
+// signing_certificate (SETUP_REQUIRED), provider_denied (BANK_DENIED),
+// not_supported_by_provider (UNAVAILABLE). Keep an unlisted value as it is.
+const (
+	BankCapabilityStatusReasonMerchantDisabled       = "merchant_disabled"
+	BankCapabilityStatusReasonCredentialFields       = "credential_fields"
+	BankCapabilityStatusReasonSigningCertificate     = "signing_certificate"
+	BankCapabilityStatusReasonProviderDenied         = "provider_denied"
+	BankCapabilityStatusReasonNotSupportedByProvider = "not_supported_by_provider"
+)
+
+// BankConnectionStatusReasonProviderMigrated is the statusReasonCode of a
+// connection that was DISCONNECTED because its provider was changed; the
+// new connection is announced by BankConnectionEventProviderChanged.
+// statusReasonCode is an open set of short codes.
+const BankConnectionStatusReasonProviderMigrated = "provider_migrated"
+
+// How an account of the previous connection was matched to the new one in a
+// bank_connection.provider_changed webhook (accountLinks[].matchedBy).
+const (
+	BankAccountLinkMatchedByIBAN          = "IBAN"
+	BankAccountLinkMatchedByAccountNumber = "ACCOUNT_NUMBER"
+)
+
+// Error codes of the bank-connect endpoints (APIError.Code).
+const (
+	// BankConnectErrorCapabilityDisabled: 409, the capability is turned off
+	// on this connection (transfer and exchange endpoints);
+	// details.capability names it. It is turned on in the Lunixi dashboard.
+	BankConnectErrorCapabilityDisabled = "bank_connect.capability.disabled"
+	// BankConnectErrorCapabilityInUseByCollection: 409, the capability is in
+	// use by a bank transfer collection on the connection's accounts
+	// (details.accountIds).
+	BankConnectErrorCapabilityInUseByCollection = "bank_connect.capability.in_use_by_collection"
+	// BankConnectErrorProviderNotAvailable: 409, the connection's provider is
+	// no longer available for this bank; change the provider in the Lunixi
+	// dashboard.
+	BankConnectErrorProviderNotAvailable = "bank_connect.connection.provider_not_available"
 )
 
 // Answer of RequestSync. QUEUED: the read starts now or is already waiting.
@@ -247,6 +325,19 @@ const BankPosEventDayClosed = "bank_pos.day_closed"
 // event.
 const BankPosEventPattern = "bank_pos.*"
 
+// BankConnectionEventProviderChanged: the provider of one of your bank
+// connections was changed (in the Lunixi dashboard). The previous connection
+// becomes DISCONNECTED (statusReasonCode provider_migrated) and a new
+// connection takes its place; accountLinks pairs each previous account with
+// its new account. Sent once per change; the event id is the same on every
+// redelivery. Product BANK_CONNECT, same signed envelope as every Lunixi
+// webhook. Read the data with ParseBankConnectionProviderChanged.
+const BankConnectionEventProviderChanged = "bank_connection.provider_changed"
+
+// BankConnectionEventPattern is the subscription pattern of every bank
+// connection event.
+const BankConnectionEventPattern = "bank_connection.*"
+
 // Limits of the bank-connect lists and transfer bodies.
 const (
 	// BankConnectMaxLimit is the largest page (limit 1–100; the gateway's
@@ -398,6 +489,33 @@ func BankCapabilities() []string {
 	return []string{BankCapabilityAccountList, BankCapabilityBalance, BankCapabilityTransactions, BankCapabilityOutgoingTransfer, BankCapabilityFXExchange, BankCapabilityPosAcquiring}
 }
 
+// BankProviderKinds lists the provider kinds in wire order.
+func BankProviderKinds() []string {
+	return []string{BankProviderKindBankDirect, BankProviderKindAggregator, BankProviderKindSimulator}
+}
+
+// BankOnboardingModes lists the provider onboarding modes in wire order.
+func BankOnboardingModes() []string {
+	return []string{BankOnboardingModeManual, BankOnboardingModeAPI}
+}
+
+// BankCapabilityStatuses lists the capability statuses in wire order.
+func BankCapabilityStatuses() []string {
+	return []string{BankCapabilityStatusEnabled, BankCapabilityStatusDisabled, BankCapabilityStatusSetupRequired, BankCapabilityStatusBankDenied, BankCapabilityStatusUnavailable}
+}
+
+// BankCapabilityStatusReasons lists the capability status reasons in wire
+// order.
+func BankCapabilityStatusReasons() []string {
+	return []string{BankCapabilityStatusReasonMerchantDisabled, BankCapabilityStatusReasonCredentialFields, BankCapabilityStatusReasonSigningCertificate, BankCapabilityStatusReasonProviderDenied, BankCapabilityStatusReasonNotSupportedByProvider}
+}
+
+// BankAccountLinkMatchedByValues lists the accountLinks[].matchedBy values
+// in wire order.
+func BankAccountLinkMatchedByValues() []string {
+	return []string{BankAccountLinkMatchedByIBAN, BankAccountLinkMatchedByAccountNumber}
+}
+
 // BankTransferStatuses lists the transfer statuses in wire order.
 func BankTransferStatuses() []string {
 	return []string{BankTransferStatusPendingOtp, BankTransferStatusSubmitted, BankTransferStatusProcessing, BankTransferStatusCompleted, BankTransferStatusFailed, BankTransferStatusReturned, BankTransferStatusCanceled}
@@ -464,6 +582,9 @@ func BankTransferEventTypes() []string {
 
 // BankPosEventTypes lists the POS account webhook events.
 func BankPosEventTypes() []string { return []string{BankPosEventDayClosed} }
+
+// BankConnectionEventTypes lists the bank connection webhook events.
+func BankConnectionEventTypes() []string { return []string{BankConnectionEventProviderChanged} }
 
 func bankConnectRoute(path string) bool {
 	return path == bankConnectBase || strings.HasPrefix(path, bankConnectBase+"/")

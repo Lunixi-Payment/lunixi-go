@@ -14,7 +14,9 @@ import (
 // BankTransferClient — outgoing bank transfers, Client.BankConnect.Transfers
 // (/api/v1/bank-connect/transfers, product BANK_CONNECT).
 //
-// Available on a connection whose capabilities include OUTGOING_TRANSFER.
+// Available on a connection whose capabilities include OUTGOING_TRANSFER;
+// when it is turned off on the connection the gateway answers 409
+// BankConnectErrorCapabilityDisabled.
 // Every route, reads included, is signed and needs the bank-connect:transfer
 // scope; the key must have an IP allowlist and the request must come from a
 // listed IP (403 bank_connect.auth.ip_allowlist_required /
@@ -207,7 +209,8 @@ func (r *BankTransferRecipientClient) Delete(ctx context.Context, recipientID st
 // BankFXClient — currency exchange between two of your accounts,
 // Client.BankConnect.FX (/api/v1/bank-connect/fx, product BANK_CONNECT).
 //
-// Available on a connection whose capabilities include FX_EXCHANGE. The two
+// Available on a connection whose capabilities include FX_EXCHANGE (409
+// BankConnectErrorCapabilityDisabled when it is turned off). The two
 // accounts are active accounts of the same connection in different
 // currencies. Same scope and IP allowlist rule as transfers.
 //
