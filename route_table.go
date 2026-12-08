@@ -59,6 +59,10 @@ type tableCall struct {
 	// nullFields are body fields sent as an explicit JSON null when given as
 	// nil (other nil fields are left out); a required one is then present.
 	nullFields []string
+	// escapedPath replaces the route's path template with a path whose
+	// segments are already percent-encoded (the agent issuer history: an
+	// issuer id may hold "/", ":" and "@"); only %XX escapes are accepted.
+	escapedPath string
 }
 
 // sendTableRoute sends one route of a table after the checks above.
@@ -67,9 +71,11 @@ func sendTableRoute(ctx context.Context, c *Client, table map[string]Route, name
 	if !ok {
 		return nil, invalid("unknown route " + name)
 	}
-	path, err := fillRoutePath(route.Path, call.params)
-	if err != nil {
-		return nil, err
+	path, err := call.escapedPath, error(nil)
+	if path == "" {
+		if path, err = fillRoutePath(route.Path, call.params); err != nil {
+			return nil, err
+		}
 	}
 	key, err := tableKey(name, route, call.key)
 	if err != nil {
@@ -106,7 +112,7 @@ func sendTableRoute(ctx context.Context, c *Client, table map[string]Route, name
 		}
 		request.Query = query
 	}
-	r, err := c.send(ctx, request, sendOptions{unsigned: !route.StepUp, deleteBody: route.Method == "DELETE"})
+	r, err := c.send(ctx, request, sendOptions{unsigned: !route.StepUp, deleteBody: route.Method == "DELETE", escapedPath: call.escapedPath != ""})
 	if err != nil {
 		return nil, err
 	}

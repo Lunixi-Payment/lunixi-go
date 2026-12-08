@@ -61,7 +61,7 @@ func TestIdentityAgentRoutesAndValues(t *testing.T) {
 		routes["revokeAgentMandate"].Path != testAgentMandates+"/:mandateId/revoke" || routes["verifyAgent"].KeyRule() != "none" {
 		t.Fatalf("routes %+v", routes)
 	}
-	if len(IdentityAgentErrorCodes()) != 28 || len(IdentityAgentSurfaces()) != 2 {
+	if len(IdentityAgentErrorCodes()) != 49 || len(IdentityAgentSurfaces()) != 2 {
 		t.Fatal("value sets")
 	}
 	if routes["commitAgentReservation"].Path != "/api/v1/identity/agents/reservations/:reservationId/commit" ||
@@ -72,11 +72,11 @@ func TestIdentityAgentRoutesAndValues(t *testing.T) {
 
 func TestIdentityAgentActionCatalog(t *testing.T) {
 	families, actions := IdentityAgentActionFamilies(), IdentityAgentActions()
-	if IdentityAgentActionCatalogVersion != 1 || len(families) != 13 || len(actions) != 70 {
+	if IdentityAgentActionCatalogVersion != 2 || len(families) != 14 || len(actions) != 76 {
 		t.Fatalf("catalog %d %d %d", IdentityAgentActionCatalogVersion, len(families), len(actions))
 	}
-	if families[0] != "account" || families[12] != "support" || actions[0] != "account.balance_read" ||
-		actions[69] != "support.document_request" {
+	if families[0] != "account" || families[12] != "support" || families[13] != "auth" || actions[0] != "account.balance_read" ||
+		actions[69] != "support.document_request" || actions[70] != "auth.login" || actions[75] != "auth.session_list" {
 		t.Fatalf("order %v %v", families, actions)
 	}
 	seen := map[string]bool{}
@@ -87,7 +87,7 @@ func TestIdentityAgentActionCatalog(t *testing.T) {
 		}
 		seen[code] = true
 	}
-	if len(IdentityAgentActionNatures()) != 4 || len(IdentityAgentActionLimitForms()) != 4 || len(IdentityAgentActionRisks()) != 3 {
+	if len(IdentityAgentActionNatures()) != 5 || IdentityAgentActionNatures()[4] != "access" || len(IdentityAgentActionLimitForms()) != 4 || len(IdentityAgentActionRisks()) != 3 {
 		t.Fatal("attribute values")
 	}
 }
@@ -246,7 +246,6 @@ func TestIdentityAgentMandateCreateSendsStringLimits(t *testing.T) {
 		productJSON(w, 200, `{"success":true,"code":"identity.agent_mandate.created","data":`+testAgentMandate+`}`)
 	})
 	request := testAgentMandateRequest()
-	request.Agent.ActorID = "assistant-01"
 	request.Limits.MaxCount = 10
 	request.Scope = &IdentityAgentMandateScope{ProductContexts: []string{"direct_api"}}
 	mandate, err := client.Identity.AgentMandates.Create(context.Background(), request)
@@ -262,6 +261,7 @@ func TestIdentityAgentMandateCreateSendsStringLimits(t *testing.T) {
 	}
 	var body struct {
 		Subject    map[string]string          `json:"subject"`
+		Agent      map[string]string          `json:"agent"`
 		Limits     map[string]json.RawMessage `json:"limits"`
 		Scope      map[string][]string        `json:"scope"`
 		ValidUntil string                     `json:"validUntil"`
@@ -271,8 +271,36 @@ func TestIdentityAgentMandateCreateSendsStringLimits(t *testing.T) {
 	}
 	if string(body.Limits["perTransactionMax"]) != `"50000"` || string(body.Limits["totalMax"]) != `"200000"` ||
 		string(body.Limits["maxCount"]) != "10" || body.ValidUntil != "2027-01-08T00:00:00.000Z" ||
-		body.Subject["type"] != "account" || body.Subject["id"] != "customer-test-42" || body.Scope["productContexts"][0] != "direct_api" {
+		body.Subject["type"] != "account" || body.Subject["id"] != "customer-test-42" || body.Scope["productContexts"][0] != "direct_api" ||
+		len(body.Agent) != 1 || body.Agent["issuerId"] != "agent.example" {
 		t.Fatalf("body %s", sent[0].Body)
+	}
+	var view IdentityAgentMandateConfirmationView
+	if json.Unmarshal(mandate, &view) != nil || view.Agent.ActorID == nil || *view.Agent.ActorID != "assistant-01" {
+		t.Fatalf("a mandate created before the change still shows its actor: %s", mandate)
+	}
+}
+
+func TestIdentityAgentMandateCreateRefusesActorID(t *testing.T) {
+	request := testAgentMandateRequest()
+	request.Agent.ActorID = "assistant-01"
+	for name, call := range map[string]func(*Client) error{
+		"create": func(c *Client) error {
+			_, err := c.Identity.AgentMandates.Create(context.Background(), request)
+			return err
+		},
+		"challenge": func(c *Client) error {
+			_, err := c.Identity.AgentMandates.CreateConfirmationChallenge(context.Background(), request)
+			return err
+		},
+	} {
+		client, recorded := newProductClient(t, 0, nil)
+		err := call(client)
+		expectLocalError(t, name, err, recorded())
+		if !strings.Contains(err.Error(), "agent.actorId is not supported: a mandate is granted to the publisher's agent (agent.issuerId)") ||
+			strings.Contains(err.Error(), "assistant-01") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -1270,14 +1298,14 @@ func TestIdentityAgentConfirmationValueSets(t *testing.T) {
 		"algorithms":  {IdentityAgentConfirmationAlgorithms(), []string{"ES256", "RS256", "EdDSA"}},
 		"key status":  {IdentityAgentConfirmationKeyStatuses(), []string{"active", "revoked"}},
 		"digest algs": {IdentityAgentContentDigestAlgorithms(), []string{"sha-256", "sha-512"}},
-		"outcomes":    {IdentityAgentReservationOutcomes()[7:], []string{"confirmation_required", "confirmation_invalid", "confirmed"}},
+		"outcomes":    {IdentityAgentReservationOutcomes()[7:10], []string{"confirmation_required", "confirmation_invalid", "confirmed"}},
 	} {
 		if !slices.Equal(test.got, test.want) {
 			t.Errorf("%s: %v", name, test.got)
 		}
 	}
 	if len(IdentityAgentConfirmationReasonCodes()) != 17 || len(IdentityAgentContentDigestReasonCodes()) != 7 ||
-		len(IdentityAgentRecommendationReasonCodes()) != 5 || !slices.Contains(IdentityAgentMandateReasonCodes(), "confirmation_required") ||
+		len(IdentityAgentRecommendationReasonCodes()) != 9 || !slices.Contains(IdentityAgentMandateReasonCodes(), "confirmation_required") ||
 		!slices.Contains(IdentityAgentReservationCommitFields(), "confirmation") || !slices.Contains(IdentityAgentMandateCreateFields(), "confirmation") ||
 		!slices.Equal(IdentityAgentHTTPSignatureFields()[7:], []string{"contentDigest", "bodyDigest"}) || len(IdentityAgentConfirmationFields()) != 6 ||
 		len(IdentityAgentConfirmationKeyRegisterFields()) != 5 || len(IdentityAgentConfirmationKeyPublicKeyFields()) != 9 {

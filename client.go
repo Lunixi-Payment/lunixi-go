@@ -191,6 +191,9 @@ type sendOptions struct {
 	// endUserIP is sent as X-Lunixi-End-User-Ip (a signal only; not
 	// signed).
 	endUserIP string
+	// escapedPath accepts %XX escapes in Path (a percent-encoded path
+	// segment); every other path rule still applies.
+	escapedPath bool
 }
 
 func (c *Client) send(ctx context.Context, in Request, opts sendOptions) (*Response, error) {
@@ -205,6 +208,10 @@ func (c *Client) send(ctx context.Context, in Request, opts sendOptions) (*Respo
 		}
 		if !safeHeader(opts.bearer, 8192) {
 			return nil, invalid("customer access token")
+		}
+	} else if opts.escapedPath {
+		if err := validEscapedPath(in.Path); err != nil {
+			return nil, err
 		}
 	} else if err := validPath(in.Path); err != nil {
 		return nil, err
@@ -295,6 +302,44 @@ func (c *Client) send(ctx context.Context, in Request, opts sendOptions) (*Respo
 		}
 		return r, apiError(r)
 	}
+}
+
+// percentEscape is one percent-encoded octet of an escaped path segment.
+var percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+// validEscapedPath checks a path whose segments are percent-encoded (only
+// the agent issuer history sends one): every "%" starts a well-formed %XX
+// escape and the encoded path passes validPath with the escapes masked (so the
+// raw path has no "//" and no "." / ".." segment). Each segment is then
+// decoded ON ITS OWN: it may hold an encoded "/" (an issuer id such as
+// "https://agent.example" is one segment, as in the other SDKs), but no "?",
+// "#", backslash or control character, and no part of it between slashes may
+// be "." or "..".
+func validEscapedPath(path string) error {
+	masked := percentEscape.ReplaceAllString(path, "_")
+	if strings.Contains(masked, "%") {
+		return invalid("merchant API path")
+	}
+	if err := validPath(masked); err != nil {
+		return err
+	}
+	for _, segment := range strings.Split(path, "/") {
+		decoded, err := url.PathUnescape(segment)
+		if err != nil || strings.ContainsAny(decoded, "?#\\") {
+			return invalid("merchant API path")
+		}
+		for _, r := range decoded {
+			if r < 0x20 || r == 0x7f {
+				return invalid("merchant API path")
+			}
+		}
+		for _, part := range strings.Split(decoded, "/") {
+			if part == "." || part == ".." {
+				return invalid("path traversal")
+			}
+		}
+	}
+	return nil
 }
 
 func validPath(path string) error {

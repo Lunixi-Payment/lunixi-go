@@ -6,7 +6,7 @@ import (
 )
 
 // Identity (device and account-linking signals, agent verification, agent
-// mandates and user confirmation keys) — /api/v1/identity/*. The browser fingerprint SDK uses the
+// mandates, agent sessions and user confirmation keys) — /api/v1/identity/*. The browser fingerprint SDK uses the
 // publishable key (/identity/sdk/init), which is not in IdentityRoutes. The
 // agent routes accept an API key only (a dashboard session gets 403).
 
@@ -19,7 +19,11 @@ const (
 
 // identityAnalyzeFields are the body fields of analyze and analyzeSync; the
 // nested objects are forwarded as given.
-var identityAnalyzeFields = []string{"subjectType", "subjectId", "productContext", "integrationMode", "customer", "device", "session", "source", "account", "metadata", "paymentId"}
+var identityAnalyzeFields = []string{"subjectType", "subjectId", "productContext", "integrationMode", "customer", "device", "session", "source", "account", "metadata", "paymentId", "requestNonce"}
+
+// IdentityRequestNonceMaxLength is the longest requestNonce of Analyze and
+// AnalyzeSync the gateway accepts.
+const IdentityRequestNonceMaxLength = 200
 
 // IdentityAnalyzeFields returns the body fields of Analyze and AnalyzeSync.
 func IdentityAnalyzeFields() []string { return slices.Clone(identityAnalyzeFields) }
@@ -29,7 +33,7 @@ func IdentityAnalyzeFields() []string { return slices.Clone(identityAnalyzeField
 // Idempotency-Key header.
 var identityAgentVerifyFields = []string{
 	"agentProof", "surface", "idempotencyKey", "mandateId", "amount", "currency", "subjectRef", "context", "consume",
-	"reserve", "reserveTtlSeconds", "action", "argumentsDigest",
+	"reserve", "reserveTtlSeconds", "action", "argumentsDigest", "sessionToken", "include",
 }
 
 // identityAgentVerifyContextFields are the fields of agents.verify context.
@@ -39,7 +43,36 @@ var identityAgentVerifyContextFields = []string{
 
 // identityAgentReservationCommitFields are the body fields of
 // agents.commitReservation (the reservation id is in the path).
-var identityAgentReservationCommitFields = []string{"amount", "argumentsDigest", "idempotencyKey", "confirmation"}
+var identityAgentReservationCommitFields = []string{
+	"amount", "argumentsDigest", "idempotencyKey", "confirmation", "currency", "action", "recipientRef", "agentKeyId",
+}
+
+// identityAgentReservationChallengeFields are the body fields of
+// agents.createReservationConfirmationChallenge (the reservation id is in the
+// path; the body is optional).
+var identityAgentReservationChallengeFields = []string{"recipientDisplay"}
+
+// identityAgentMandateIntegrityFields are the fields of integrity of
+// agentMandates.create.
+var identityAgentMandateIntegrityFields = []string{"requireBodyBound"}
+
+// identityAgentMandateActionFields are the fields of one actions[] entry of
+// agentMandates.create.
+var identityAgentMandateActionFields = []string{"code", "attributes", "limits", "requiresConfirmation", "requireBodyBound"}
+
+var (
+	// identityAgentConfirmationContextFields are the members of context of a
+	// reservation challenge answer (recipientHash only when the hold has a
+	// recipient).
+	identityAgentConfirmationContextFields = []string{
+		"typ", "v", "mandateId", "reservationId", "action", "amount", "currency", "recipientHash", "argumentsDigest",
+		"agentIssuerId", "agentKeyId", "expiresAt",
+	}
+	// identityAgentConfirmationStatementFields are the members of statement of
+	// a reservation challenge answer (recipient only when you sent
+	// recipientDisplay).
+	identityAgentConfirmationStatementFields = []string{"action", "amount", "currency", "recipient", "agentPublisher"}
+)
 
 // identityAgentReservationReleaseFields are the body fields of
 // agents.releaseReservation (the reservation id is in the path).
@@ -48,6 +81,25 @@ var identityAgentReservationReleaseFields = []string{"idempotencyKey"}
 // identityAgentReservationConfirmFields are the body fields of
 // agents.confirmReservation (the reservation id is in the path).
 var identityAgentReservationConfirmFields = []string{"confirmation", "idempotencyKey"}
+
+var (
+	// identityAgentSessionOpenFields are the body fields of agents.openSession.
+	identityAgentSessionOpenFields = []string{
+		"agentProof", "surface", "mandateId", "subjectRef", "idempotencyKey", "ttlSeconds", "idleTimeoutSeconds", "context",
+	}
+	// identityAgentSessionOpenContextFields are the fields of the
+	// agents.openSession context.
+	identityAgentSessionOpenContextFields = []string{"toolName"}
+	// identityAgentSessionIntrospectFields are the body fields of
+	// agents.introspectSession.
+	identityAgentSessionIntrospectFields = []string{"sessionToken", "agentProof"}
+	// identityAgentSessionRefreshFields are the body fields of
+	// agents.refreshSession (the session id is in the path).
+	identityAgentSessionRefreshFields = []string{"idempotencyKey", "ttlSeconds"}
+	// identityAgentSessionEndFields are the body fields of agents.endSession
+	// (the session id is in the path).
+	identityAgentSessionEndFields = []string{"endReason"}
+)
 
 var (
 	// identityAgentHTTPSignatureFields are the fields of
@@ -71,12 +123,41 @@ var (
 // confirmation).
 var identityAgentMandateCreateFields = []string{
 	"subject", "agent", "limits", "scope", "validFrom", "validUntil", "actions", "tools", "audience", "velocity", "confirmationAbove",
-	"confirmation",
+	"integrity", "delegation", "confirmation",
 }
 
 var (
-	identityAgentMandateCreateRequired = []string{"subject", "agent", "limits", "validUntil"}
-	identityAgentMandateCreateOptional = []string{"scope", "validFrom", "actions", "tools", "audience", "velocity", "confirmationAbove"}
+	// limits is optional: a mandate whose actions all move no money may leave
+	// it out (the server decides; see AgentMandates.Create).
+	identityAgentMandateCreateRequired = []string{"subject", "agent", "validUntil"}
+	identityAgentMandateCreateOptional = []string{
+		"limits", "scope", "validFrom", "actions", "tools", "audience", "velocity", "confirmationAbove", "integrity", "delegation",
+	}
+)
+
+var (
+	// identityAgentMandateDelegationFields are the fields of delegation of
+	// agentMandates.create.
+	identityAgentMandateDelegationFields = []string{"allowed", "maxDepth"}
+	// identityAgentDelegationCreateFields are the body fields of
+	// agentMandates.createDelegation: the create fields without confirmation,
+	// plus the delegating agent's proof and the idempotency key.
+	identityAgentDelegationCreateFields = []string{
+		"subject", "agent", "limits", "scope", "validFrom", "validUntil", "actions", "tools", "audience", "velocity", "confirmationAbove",
+		"integrity", "delegation", "agentProof", "idempotencyKey",
+	}
+	// identityAgentRevokeAllFields are the body fields of
+	// agentMandates.revokeAll (exactly one of subjectRef and issuerId).
+	identityAgentRevokeAllFields = []string{"subjectRef", "issuerId", "reason"}
+	// identityAgentMandateSearchFields are the body fields of
+	// agentMandates.search (subjectRef required).
+	identityAgentMandateSearchFields = []string{"subjectRef", "status", "issuerId", "limit", "cursor"}
+	// identityAgentEmergencyStopFields are the body fields of
+	// agents.setEmergencyStop.
+	identityAgentEmergencyStopFields = []string{"suspended", "reason"}
+	// identityAgentEndpointDomainFields are the body fields of
+	// agents.addEndpointDomain.
+	identityAgentEndpointDomainFields = []string{"domain"}
 )
 
 var (
@@ -90,21 +171,30 @@ var (
 		"recipient_not_allowed", "currency_mismatch", "per_transaction_limit", "count_limit", "total_limit", "not_found",
 		"action_not_allowed", "tool_not_allowed", "audience_mismatch", "amount_missing", "data_scope_not_allowed",
 		"instrument_not_allowed", "institution_not_allowed", "action_per_transaction_limit", "action_count_limit",
-		"action_total_limit", "velocity_amount_limit", "velocity_count_limit", "confirmation_required",
+		"action_total_limit", "velocity_amount_limit", "velocity_count_limit", "confirmation_required", "body_not_bound",
+		"agent_operations_suspended", "issuer_inactive", "parent_not_active", "amount_not_allowed",
 	}
-	identityAgentConsumptionSkipReasons = []string{"consume_not_requested", "mandate_not_provided", "agent_not_verified", "subject_ref_missing", "replay_unprotected"}
-	identityAgentReservationOutcomes    = []string{
+	identityAgentConsumptionSkipReasons = []string{
+		"consume_not_requested", "mandate_not_provided", "agent_not_verified", "subject_ref_missing", "replay_unprotected",
+		"session_not_active", "session_binding_mismatch", "session_limit", "catalog_version_unsupported", "agent_operations_suspended",
+	}
+	identityAgentReservationOutcomes = []string{
 		"committed", "released", "reservation_expired", "reservation_committed", "reservation_released", "amount_mismatch", "arguments_mismatch",
-		"confirmation_required", "confirmation_invalid", "confirmed",
+		"confirmation_required", "confirmation_invalid", "confirmed", "currency_mismatch", "action_mismatch", "recipient_mismatch",
+		"agent_key_mismatch", "agent_operations_suspended", "issuer_inactive", "parent_not_active",
 	}
+	identityAgentReservationReleaseReasons = []string{"requested", "expired", "subject_erased", "mandate_revoked"}
 	identityAgentReservationStatuses       = []string{"reserved", "committed", "released", "expired", "rejected"}
 	identityAgentRecommendationDecisions   = []string{"allow", "deny", "require_confirmation"}
 	identityAgentPolicyPresets             = []string{"strict", "balanced", "observe"}
-	identityAgentRecommendationReasonCodes = []string{"agent_proof_failed", "agent_proof_missing", "mandate_not_provided", "mandate_refused", "confirmation_required"}
-	identityAgentConfirmationAlgorithms    = []string{"ES256", "RS256", "EdDSA"}
-	identityAgentConfirmationKeyStatuses   = []string{"active", "revoked"}
-	identityAgentContentDigestAlgorithms   = []string{"sha-256", "sha-512"}
-	identityAgentConfirmationReasonCodes   = []string{
+	identityAgentRecommendationReasonCodes = []string{
+		"agent_proof_failed", "agent_proof_missing", "mandate_not_provided", "mandate_refused", "confirmation_required",
+		"session_not_active", "session_binding_mismatch", "body_not_bound", "agent_operations_suspended",
+	}
+	identityAgentConfirmationAlgorithms  = []string{"ES256", "RS256", "EdDSA"}
+	identityAgentConfirmationKeyStatuses = []string{"active", "revoked"}
+	identityAgentContentDigestAlgorithms = []string{"sha-256", "sha-512"}
+	identityAgentConfirmationReasonCodes = []string{
 		"challenge_not_found", "challenge_used", "challenge_expired", "challenge_purpose_mismatch", "challenge_binding_mismatch",
 		"key_not_found", "key_revoked", "client_data_malformed", "client_data_type_mismatch", "client_data_challenge_mismatch",
 		"origin_not_allowed", "authenticator_data_malformed", "rp_id_hash_mismatch", "user_not_present", "user_not_verified",
@@ -115,11 +205,12 @@ var (
 		"signature_body_digest_missing", "signature_body_digest_malformed", "signature_content_digest_algorithm_mismatch",
 		"signature_content_digest_mismatch",
 	}
-	identityAgentActionNatures    = []string{"money_movement", "commitment", "setting_change", "data_read"}
+	identityAgentActionNatures    = []string{"money_movement", "commitment", "setting_change", "data_read", "access"}
 	identityAgentActionLimitForms = []string{"amount", "count", "data_scope", "allow_list"}
 	identityAgentActionRisks      = []string{"low", "medium", "high"}
 	identityAgentActionFamilies   = []string{
 		"account", "transfer", "payee", "card", "payment", "wallet", "loan", "investment", "insurance", "open_banking", "commercial", "profile", "support",
+		"auth",
 	}
 	identityAgentActions = []string{
 		"account.balance_read", "account.transactions_read", "account.statement_read", "account.details_read", "account.open", "account.close",
@@ -138,21 +229,202 @@ var (
 		"commercial.payroll_payment",
 		"profile.contact_change", "profile.credential_change", "profile.limit_setting_change", "profile.notification_change",
 		"support.ticket_create", "support.dispute_create", "support.document_request",
+		"auth.login", "auth.token_refresh", "auth.logout", "auth.signup", "auth.password_reset", "auth.session_list",
+	}
+
+	identityAgentSessionStatuses            = []string{"active", "ended", "expired"}
+	identityAgentSessionLookupStatuses      = []string{"active", "ended", "expired", "not_found"}
+	identityAgentSessionEndReasons          = []string{"logout", "mandate_revoked", "subject_erased", "expired", "idle_timeout", "ended_by_merchant"}
+	identityAgentSessionRequestedEndReasons = []string{"logout", "ended_by_merchant"}
+	identityAgentSessionBindings            = []string{"matched", "issuer_mismatch", "key_mismatch", "proof_failed", "proof_missing"}
+
+	identityAgentVerifyIncludeValues      = []string{"trust", "agentHistory"}
+	identityAgentTrustPublisherStates     = []string{"verified", "unverified", "failed"}
+	identityAgentRevokeAllSelectors       = []string{"subject", "issuer"}
+	identityAgentDelegationRefusalReasons = []string{
+		"not_subset", "exceeds_parent", "looser_than_parent", "currency_mismatch", "before_parent", "after_parent",
+		"differs_from_parent", "not_allowed", "exceeds_max_depth", "same_issuer", "subject_mismatch", "parent_not_active",
+		"agent_operations_suspended", "issuer_inactive", "issuer_not_registered", "issuer_mismatch", "not_supported",
+	}
+	identityAgentEndpointDomainRejections = []string{
+		"required", "too_long", "scheme_not_allowed", "path_not_allowed", "wildcard_not_allowed", "userinfo_not_allowed",
+		"whitespace_not_allowed", "ip_literal_not_allowed", "invalid_port", "invalid_hostname",
+	}
+	identityAgentPublisherDirectoryStatuses = []string{"listed", "suspended"}
+
+	identityAgentTrustFields          = []string{"publisher", "session", "bodyBound", "userConfirmed", "history"}
+	identityAgentTrustSessionStatuses = []string{"active", "ended", "expired", "not_found", "not_presented", "not_opened"}
+	identityAgentHistoryFields        = []string{"issuerId", "firstSeenAt", "lastSeenAt", "last24h", "last30d", "windowCapped"}
+	identityAgentIssuerHistoryFields  = []string{
+		"issuerId", "firstSeenAt", "lastSeenAt", "last24h", "last30d", "windowCapped", "keyId", "mandateRefusals",
+		"invalidConfirmations", "sessionsEnded", "computedAt",
+	}
+	identityAgentMandateLimitsFields    = []string{"perTransactionMax", "totalMax", "currency", "maxCount"}
+	identityAgentMandateChainLinkFields = []string{"id", "depth", "status", "agentIssuerId", "delegatedByIssuerId", "validUntil"}
+	identityAgentRevokeAllResultFields  = []string{
+		"selector", "mandatesRevoked", "alreadyRevoked", "reservationsReleased", "sessionsEnded", "processed", "hasMore", "batchLimit",
+	}
+	identityAgentPublisherDirectoryEntryFields = []string{
+		"directoryId", "displayName", "issuerId", "signatureAgent", "keyDirectoryUrl", "status", "enabled", "issuerStatus", "updatedAt",
 	}
 )
 
+// IdentityAgentTrustFields returns the members of trust in the answer of
+// Agents.Verify with Include "trust".
+func IdentityAgentTrustFields() []string { return slices.Clone(identityAgentTrustFields) }
+
+// IdentityAgentTrustSessionStatuses returns the values of trust.session.status
+// (not_presented: no session token was sent).
+func IdentityAgentTrustSessionStatuses() []string {
+	return slices.Clone(identityAgentTrustSessionStatuses)
+}
+
+// IdentityAgentHistoryFields returns the members of agentHistory in the answer
+// of Agents.Verify with Include "agentHistory".
+func IdentityAgentHistoryFields() []string { return slices.Clone(identityAgentHistoryFields) }
+
+// IdentityAgentIssuerHistoryFields returns the members of the answer of
+// Agents.GetIssuerHistory.
+func IdentityAgentIssuerHistoryFields() []string {
+	return slices.Clone(identityAgentIssuerHistoryFields)
+}
+
+// IdentityAgentMandateLimitsFields returns the members of limits of a mandate.
+func IdentityAgentMandateLimitsFields() []string {
+	return slices.Clone(identityAgentMandateLimitsFields)
+}
+
+// IdentityAgentMandateChainLinkFields returns the members of one link of
+// AgentMandates.GetChain (ancestors and children).
+func IdentityAgentMandateChainLinkFields() []string {
+	return slices.Clone(identityAgentMandateChainLinkFields)
+}
+
+// IdentityAgentRevokeAllResultFields returns the members of the answer of
+// AgentMandates.RevokeAll.
+func IdentityAgentRevokeAllResultFields() []string {
+	return slices.Clone(identityAgentRevokeAllResultFields)
+}
+
+// IdentityAgentPublisherDirectoryEntryFields returns the members of one entry
+// of Agents.ListPublisherDirectory.
+func IdentityAgentPublisherDirectoryEntryFields() []string {
+	return slices.Clone(identityAgentPublisherDirectoryEntryFields)
+}
+
+const (
+	// IdentityAgentRevokeAllBatchLimit is the most mandates one
+	// AgentMandates.RevokeAll call handles; call again while hasMore is true.
+	IdentityAgentRevokeAllBatchLimit = 500
+	// IdentityAgentDelegationMinDepth and IdentityAgentDelegationMaxDepth
+	// bound delegation.maxDepth (the root mandate is depth 0).
+	IdentityAgentDelegationMinDepth = 1
+	IdentityAgentDelegationMaxDepth = 3
+	// IdentityAgentEndpointDomainMax is the most agent endpoint domains
+	// per account.
+	IdentityAgentEndpointDomainMax = 50
+)
+
+// IdentityAgentVerifyIncludeValues returns the values of Include of
+// Agents.Verify: trust (the trust layers named separately) and agentHistory
+// (facts about the publisher at your account).
+func IdentityAgentVerifyIncludeValues() []string {
+	return slices.Clone(identityAgentVerifyIncludeValues)
+}
+
+// IdentityAgentTrustPublisherStates returns the values of trust.publisher:
+// "verified" means the publisher's signature checked out, not that the agent
+// is trustworthy.
+func IdentityAgentTrustPublisherStates() []string {
+	return slices.Clone(identityAgentTrustPublisherStates)
+}
+
+// IdentityAgentRevokeAllSelectors returns the values of selector in the
+// answer of AgentMandates.RevokeAll.
+func IdentityAgentRevokeAllSelectors() []string {
+	return slices.Clone(identityAgentRevokeAllSelectors)
+}
+
+// IdentityAgentDelegationRefusalReasons returns the known values of
+// details.reason of the 400 identity.agent_mandate.delegation_refused
+// (AgentMandates.CreateDelegation; details.field names the body field). A
+// failed agentProof carries the verification reason instead, so the list is
+// not closed.
+func IdentityAgentDelegationRefusalReasons() []string {
+	return slices.Clone(identityAgentDelegationRefusalReasons)
+}
+
+// IdentityAgentEndpointDomainRejections returns the values of details.reason
+// of the 400 identity.agent_endpoint_domain.invalid_input (the SDK refuses
+// the same domains before sending).
+func IdentityAgentEndpointDomainRejections() []string {
+	return slices.Clone(identityAgentEndpointDomainRejections)
+}
+
+// IdentityAgentPublisherDirectoryStatuses returns the statuses of a shared
+// publisher directory entry.
+func IdentityAgentPublisherDirectoryStatuses() []string {
+	return slices.Clone(identityAgentPublisherDirectoryStatuses)
+}
+
+// IdentityAgentReservationReleaseReasons returns the values of
+// releaseReason of a released hold (mandate_revoked: the mandate or one of its
+// ancestors was revoked).
+func IdentityAgentReservationReleaseReasons() []string {
+	return slices.Clone(identityAgentReservationReleaseReasons)
+}
+
+// IdentityAgentMandateDelegationFields returns the fields of delegation of
+// AgentMandates.Create.
+func IdentityAgentMandateDelegationFields() []string {
+	return slices.Clone(identityAgentMandateDelegationFields)
+}
+
+// IdentityAgentDelegationCreateFields returns the body fields of
+// AgentMandates.CreateDelegation.
+func IdentityAgentDelegationCreateFields() []string {
+	return slices.Clone(identityAgentDelegationCreateFields)
+}
+
+// IdentityAgentRevokeAllFields returns the body fields of
+// AgentMandates.RevokeAll.
+func IdentityAgentRevokeAllFields() []string {
+	return slices.Clone(identityAgentRevokeAllFields)
+}
+
+// IdentityAgentMandateSearchFields returns the body fields of
+// AgentMandates.Search.
+func IdentityAgentMandateSearchFields() []string {
+	return slices.Clone(identityAgentMandateSearchFields)
+}
+
+// IdentityAgentEmergencyStopFields returns the body fields of
+// Agents.SetEmergencyStop.
+func IdentityAgentEmergencyStopFields() []string {
+	return slices.Clone(identityAgentEmergencyStopFields)
+}
+
+// IdentityAgentEndpointDomainFields returns the body fields of
+// Agents.AddEndpointDomain.
+func IdentityAgentEndpointDomainFields() []string {
+	return slices.Clone(identityAgentEndpointDomainFields)
+}
+
 // IdentityAgentActionCatalogVersion is the version of the agent action
-// catalog these SDK constants describe. A mandate created with actions
-// stores the catalog version it was created with (actionCatalogVersion).
-const IdentityAgentActionCatalogVersion = 1
+// catalog these SDK constants describe. A mandate stores the catalog version
+// it was created with (actionCatalogVersion). Version 2 added the auth family
+// (login, token refresh, logout, signup, password reset, session list) and
+// the access nature; a mandate created before version 2 cannot open agent
+// sessions (skip reason catalog_version_unsupported).
+const IdentityAgentActionCatalogVersion = 2
 
 // IdentityAgentActionFamilies returns the action families of catalog
-// version 1 (accounts, transfers, payees, cards, payments, wallet, loans,
+// version 2 (accounts, transfers, payees, cards, payments, wallet, loans,
 // investments, insurance, open banking, commercial, profile and security,
-// support).
+// support, auth).
 func IdentityAgentActionFamilies() []string { return slices.Clone(identityAgentActionFamilies) }
 
-// IdentityAgentActions returns the action codes of catalog version 1, each
+// IdentityAgentActions returns the action codes of catalog version 2, each
 // "<family>.<type>" (transfer.fast). The list is not closed: an unknown
 // "<family>.<type>" code and a "custom:<name>" code are accepted too (the
 // server treats them with the most cautious attributes unless the mandate
@@ -160,7 +432,7 @@ func IdentityAgentActionFamilies() []string { return slices.Clone(identityAgentA
 func IdentityAgentActions() []string { return slices.Clone(identityAgentActions) }
 
 // IdentityAgentActionNatures returns the values of an action's
-// attributes.nature.
+// attributes.nature (access: the auth family, limited by count only).
 func IdentityAgentActionNatures() []string { return slices.Clone(identityAgentActionNatures) }
 
 // IdentityAgentActionLimitForms returns the values of an action's
@@ -241,6 +513,60 @@ func IdentityAgentContentDigestReasonCodes() []string {
 // IdentityAgentVerifyFields returns the body fields of Agents.Verify.
 func IdentityAgentVerifyFields() []string { return slices.Clone(identityAgentVerifyFields) }
 
+// IdentityAgentSessionOpenFields returns the body fields of
+// Agents.OpenSession.
+func IdentityAgentSessionOpenFields() []string { return slices.Clone(identityAgentSessionOpenFields) }
+
+// IdentityAgentSessionOpenContextFields returns the fields of the
+// Agents.OpenSession context.
+func IdentityAgentSessionOpenContextFields() []string {
+	return slices.Clone(identityAgentSessionOpenContextFields)
+}
+
+// IdentityAgentSessionIntrospectFields returns the body fields of
+// Agents.IntrospectSession.
+func IdentityAgentSessionIntrospectFields() []string {
+	return slices.Clone(identityAgentSessionIntrospectFields)
+}
+
+// IdentityAgentSessionRefreshFields returns the body fields of
+// Agents.RefreshSession.
+func IdentityAgentSessionRefreshFields() []string {
+	return slices.Clone(identityAgentSessionRefreshFields)
+}
+
+// IdentityAgentSessionEndFields returns the body fields of Agents.EndSession.
+func IdentityAgentSessionEndFields() []string { return slices.Clone(identityAgentSessionEndFields) }
+
+// IdentityAgentSessionStatuses returns the stored statuses of an agent
+// session (the Status filter of AgentMandates.ListSessions). An active
+// session past its expiry or idle timeout reads expired.
+func IdentityAgentSessionStatuses() []string { return slices.Clone(identityAgentSessionStatuses) }
+
+// IdentityAgentSessionLookupStatuses returns the values of session.status in
+// the answer of Agents.IntrospectSession and of Agents.Verify with
+// SessionToken: a stored status or not_found (an unknown token and another
+// merchant's token get the same answer).
+func IdentityAgentSessionLookupStatuses() []string {
+	return slices.Clone(identityAgentSessionLookupStatuses)
+}
+
+// IdentityAgentSessionEndReasons returns the values of a session's
+// endReason.
+func IdentityAgentSessionEndReasons() []string { return slices.Clone(identityAgentSessionEndReasons) }
+
+// IdentityAgentSessionRequestedEndReasons returns the values you can send as
+// EndReason to Agents.EndSession (the others are written by Lunixi).
+func IdentityAgentSessionRequestedEndReasons() []string {
+	return slices.Clone(identityAgentSessionRequestedEndReasons)
+}
+
+// IdentityAgentSessionBindings returns the values of session.binding: whether
+// the agent that signed the call is the agent that opened the session.
+// Present only when the call carried an agent proof and the session was
+// found.
+func IdentityAgentSessionBindings() []string { return slices.Clone(identityAgentSessionBindings) }
+
 // IdentityAgentVerifyContextFields returns the fields of the Agents.Verify
 // context.
 func IdentityAgentVerifyContextFields() []string {
@@ -263,6 +589,36 @@ func IdentityAgentReservationConfirmFields() []string {
 // Agents.ReleaseReservation.
 func IdentityAgentReservationReleaseFields() []string {
 	return slices.Clone(identityAgentReservationReleaseFields)
+}
+
+// IdentityAgentReservationChallengeFields returns the body fields of
+// Agents.CreateReservationConfirmationChallenge.
+func IdentityAgentReservationChallengeFields() []string {
+	return slices.Clone(identityAgentReservationChallengeFields)
+}
+
+// IdentityAgentMandateIntegrityFields returns the fields of integrity of
+// AgentMandates.Create.
+func IdentityAgentMandateIntegrityFields() []string {
+	return slices.Clone(identityAgentMandateIntegrityFields)
+}
+
+// IdentityAgentMandateActionFields returns the fields of one actions[] entry
+// of AgentMandates.Create.
+func IdentityAgentMandateActionFields() []string {
+	return slices.Clone(identityAgentMandateActionFields)
+}
+
+// IdentityAgentConfirmationContextFields returns the members of context of a
+// reservation challenge answer (see IdentityAgentConfirmationContext).
+func IdentityAgentConfirmationContextFields() []string {
+	return slices.Clone(identityAgentConfirmationContextFields)
+}
+
+// IdentityAgentConfirmationStatementFields returns the members of statement
+// of a reservation challenge answer (see IdentityAgentConfirmationStatement).
+func IdentityAgentConfirmationStatementFields() []string {
+	return slices.Clone(identityAgentConfirmationStatementFields)
 }
 
 // IdentityAgentHTTPSignatureFields returns the fields of
@@ -332,8 +688,8 @@ func IdentityAgentConsumptionSkipReasons() []string {
 }
 
 // Error codes of the agent routes (APIError.Code). A mandate, reservation,
-// confirmation key or verification that is not found arrives as HTTP 404 with
-// the matching *NotFound code.
+// confirmation key, verification or agent session that is not found arrives
+// as HTTP 404 with the matching *NotFound code.
 const (
 	IdentityAgentErrorCodeVerifyInvalidInput                 = "identity.agent_verify.invalid_input"
 	IdentityAgentErrorCodeVerifyProofTypeUnsupported         = "identity.agent_verify.proof_type_unsupported"
@@ -354,6 +710,7 @@ const (
 	IdentityAgentErrorCodeMandateInvalidStatusFilter         = "identity.agent_mandate.invalid_status_filter"
 	IdentityAgentErrorCodeReservationNotFound                = "identity.agent_mandate.reservation_not_found"
 	IdentityAgentErrorCodeReservationNotOpen                 = "identity.agent_mandate.reservation_not_open"
+	IdentityAgentErrorCodeReceiptNotFound                    = "identity.agent_mandate.receipt_not_found"
 	IdentityAgentErrorCodeConfirmationKeyInvalidInput        = "identity.agent_confirmation_key.invalid_input"
 	IdentityAgentErrorCodeConfirmationKeyAlreadyRegistered   = "identity.agent_confirmation_key.already_registered"
 	IdentityAgentErrorCodeConfirmationKeyRPIDNotRegistered   = "identity.agent_confirmation_key.rp_id_not_registered"
@@ -363,6 +720,26 @@ const (
 	IdentityAgentErrorCodeVerificationInvalidFilter          = "identity.agent_verification.invalid_filter"
 	IdentityAgentErrorCodeVerificationInvalidCursor          = "identity.agent_verification.invalid_cursor"
 	IdentityAgentErrorCodeVerificationNotFound               = "identity.agent_verification.not_found"
+	IdentityAgentErrorCodeSessionInvalidInput                = "identity.agent_session.invalid_input"
+	IdentityAgentErrorCodeSessionInvalidPayload              = "identity.agent_session.invalid_payload"
+	IdentityAgentErrorCodeSessionInvalidToken                = "identity.agent_session.invalid_token"
+	IdentityAgentErrorCodeSessionNotFound                    = "identity.agent_session.not_found"
+	IdentityAgentErrorCodeSessionUnavailable                 = "identity.agent_session.unavailable"
+	IdentityAgentErrorCodeSessionInvalidCursor               = "identity.agent_session.invalid_cursor"
+	IdentityAgentErrorCodeSessionInvalidStatusFilter         = "identity.agent_session.invalid_status_filter"
+	IdentityAgentErrorCodeMandateDelegationRefused           = "identity.agent_mandate.delegation_refused"
+	IdentityAgentErrorCodePolicyInvalidInput                 = "identity.agent_policy.invalid_input"
+	IdentityAgentErrorCodeHistoryInvalidInput                = "identity.agent_history.invalid_input"
+	IdentityAgentErrorCodeHistoryIssuerNotFound              = "identity.agent_history.issuer_not_found"
+	IdentityAgentErrorCodeRegistryInvalidInput               = "identity.agent_registry.invalid_input"
+	IdentityAgentErrorCodeEndpointDomainInvalidInput         = "identity.agent_endpoint_domain.invalid_input"
+	IdentityAgentErrorCodeEndpointDomainLimitReached         = "identity.agent_endpoint_domain.limit_reached"
+	IdentityAgentErrorCodeEndpointDomainNotFound             = "identity.agent_endpoint_domain.not_found"
+	IdentityAgentErrorCodePublisherDirectoryInvalidInput     = "identity.agent_publisher_directory.invalid_input"
+	IdentityAgentErrorCodePublisherDirectoryNotFound         = "identity.agent_publisher_directory.not_found"
+	IdentityAgentErrorCodePublisherDirectoryNotEnabled       = "identity.agent_publisher_directory.not_enabled"
+	IdentityAgentErrorCodePublisherDirectoryEntrySuspended   = "identity.agent_publisher_directory.entry_suspended"
+	IdentityAgentErrorCodePublisherDirectoryIssuerConflict   = "identity.agent_publisher_directory.issuer_conflict"
 )
 
 // IdentityAgentErrorCodes returns every agent error code, in the Node SDK's
@@ -378,11 +755,23 @@ func IdentityAgentErrorCodes() []string {
 		IdentityAgentErrorCodeMandateNotFound, IdentityAgentErrorCodeMandateIdempotencyConflict,
 		IdentityAgentErrorCodeMandateConfirmationInvalid, IdentityAgentErrorCodeMandateInvalidCursor,
 		IdentityAgentErrorCodeMandateInvalidStatusFilter, IdentityAgentErrorCodeReservationNotFound,
-		IdentityAgentErrorCodeReservationNotOpen, IdentityAgentErrorCodeConfirmationKeyInvalidInput,
+		IdentityAgentErrorCodeReservationNotOpen, IdentityAgentErrorCodeReceiptNotFound,
+		IdentityAgentErrorCodeConfirmationKeyInvalidInput,
 		IdentityAgentErrorCodeConfirmationKeyAlreadyRegistered, IdentityAgentErrorCodeConfirmationKeyRPIDNotRegistered,
 		IdentityAgentErrorCodeConfirmationKeyNotFound, IdentityAgentErrorCodeConfirmationKeyInvalidCursor,
 		IdentityAgentErrorCodeConfirmationKeyInvalidStatusFilter, IdentityAgentErrorCodeVerificationInvalidFilter,
 		IdentityAgentErrorCodeVerificationInvalidCursor, IdentityAgentErrorCodeVerificationNotFound,
+		IdentityAgentErrorCodeSessionInvalidInput, IdentityAgentErrorCodeSessionInvalidPayload,
+		IdentityAgentErrorCodeSessionInvalidToken, IdentityAgentErrorCodeSessionNotFound,
+		IdentityAgentErrorCodeSessionUnavailable, IdentityAgentErrorCodeSessionInvalidCursor,
+		IdentityAgentErrorCodeSessionInvalidStatusFilter, IdentityAgentErrorCodeMandateDelegationRefused,
+		IdentityAgentErrorCodePolicyInvalidInput, IdentityAgentErrorCodeHistoryInvalidInput,
+		IdentityAgentErrorCodeHistoryIssuerNotFound, IdentityAgentErrorCodeRegistryInvalidInput,
+		IdentityAgentErrorCodeEndpointDomainInvalidInput,
+		IdentityAgentErrorCodeEndpointDomainLimitReached, IdentityAgentErrorCodeEndpointDomainNotFound,
+		IdentityAgentErrorCodePublisherDirectoryInvalidInput, IdentityAgentErrorCodePublisherDirectoryNotFound,
+		IdentityAgentErrorCodePublisherDirectoryNotEnabled, IdentityAgentErrorCodePublisherDirectoryEntrySuspended,
+		IdentityAgentErrorCodePublisherDirectoryIssuerConflict,
 	}
 }
 
@@ -400,14 +789,35 @@ var identityRoutes = map[string]Route{
 	"listSessions":    {Method: "GET", Path: identityLiveSessions, Query: []string{"fingerprintId", "deviceId", "paymentId", "limit"}},
 	"verifyAgent": {Method: "POST", Path: identityAgents + "/verify",
 		Required: []string{"agentProof", "surface", "idempotencyKey"},
-		Optional: []string{"mandateId", "amount", "currency", "subjectRef", "context", "consume", "reserve", "reserveTtlSeconds", "action", "argumentsDigest"}},
+		Optional: []string{"mandateId", "amount", "currency", "subjectRef", "context", "consume", "reserve", "reserveTtlSeconds", "action", "argumentsDigest", "sessionToken", "include"}},
 	"commitAgentReservation": {Method: "POST", Path: identityAgents + "/reservations/:reservationId/commit",
-		Required: []string{"idempotencyKey"}, Optional: []string{"amount", "argumentsDigest", "confirmation"}},
-	"createAgentReservationConfirmationChallenge": {Method: "POST", Path: identityAgents + "/reservations/:reservationId/confirmation-challenge"},
+		Required: []string{"idempotencyKey"},
+		Optional: []string{"amount", "argumentsDigest", "confirmation", "currency", "action", "recipientRef", "agentKeyId"}},
+	"createAgentReservationConfirmationChallenge": {Method: "POST", Path: identityAgents + "/reservations/:reservationId/confirmation-challenge",
+		Optional: identityAgentReservationChallengeFields, OptionalBody: true},
+	"getAgentReservationReceipt": {Method: "GET", Path: identityAgents + "/reservations/:reservationId/receipt"},
 	"listAgentVerifications": {Method: "GET", Path: identityAgents + "/verifications",
-		Query: []string{"limit", "cursor", "classification", "mandateId", "action", "recommendation", "createdFrom", "createdTo"}},
-	"getAgentVerification": {Method: "GET", Path: identityAgents + "/verifications/:verificationId"},
-	"getAgentPolicy":       {Method: "GET", Path: identityAgents + "/policy"},
+		Query: []string{"limit", "cursor", "classification", "mandateId", "action", "recommendation", "sessionId", "createdFrom", "createdTo"}},
+	"getAgentVerification":  {Method: "GET", Path: identityAgents + "/verifications/:verificationId"},
+	"getAgentPolicy":        {Method: "GET", Path: identityAgents + "/policy"},
+	"getAgentEmergencyStop": {Method: "GET", Path: identityAgents + "/policy/emergency-stop"},
+	"setAgentEmergencyStop": {Method: "PUT", Path: identityAgents + "/policy/emergency-stop",
+		Required: []string{"suspended"}, Optional: []string{"reason"}},
+	"getAgentIssuerHistory":               {Method: "GET", Path: identityAgents + "/issuers/:issuerId/history", Query: []string{"keyId"}},
+	"listAgentEndpointDomains":            {Method: "GET", Path: identityAgents + "/endpoint-domains"},
+	"addAgentEndpointDomain":              {Method: "POST", Path: identityAgents + "/endpoint-domains", Required: identityAgentEndpointDomainFields},
+	"removeAgentEndpointDomain":           {Method: "DELETE", Path: identityAgents + "/endpoint-domains/:domainId"},
+	"listAgentPublisherDirectory":         {Method: "GET", Path: identityAgents + "/publisher-directory"},
+	"enableAgentPublisherDirectoryEntry":  {Method: "POST", Path: identityAgents + "/publisher-directory/:directoryId/enable"},
+	"disableAgentPublisherDirectoryEntry": {Method: "DELETE", Path: identityAgents + "/publisher-directory/:directoryId"},
+	"openAgentSession": {Method: "POST", Path: identityAgents + "/sessions",
+		Required: []string{"agentProof", "surface", "mandateId", "subjectRef", "idempotencyKey"},
+		Optional: []string{"ttlSeconds", "idleTimeoutSeconds", "context"}},
+	"introspectAgentSession": {Method: "POST", Path: identityAgents + "/sessions/introspect",
+		Required: []string{"sessionToken"}, Optional: []string{"agentProof"}},
+	"refreshAgentSession": {Method: "POST", Path: identityAgents + "/sessions/:sessionId/refresh",
+		Required: []string{"idempotencyKey"}, Optional: []string{"ttlSeconds"}},
+	"endAgentSession": {Method: "POST", Path: identityAgents + "/sessions/:sessionId/end", Optional: identityAgentSessionEndFields},
 	"confirmAgentReservation": {Method: "POST", Path: identityAgents + "/reservations/:reservationId/confirm",
 		Required: identityAgentReservationConfirmFields},
 	"releaseAgentReservation": {Method: "POST", Path: identityAgents + "/reservations/:reservationId/release",
@@ -416,9 +826,18 @@ var identityRoutes = map[string]Route{
 		Required: identityAgentMandateCreateRequired, Optional: append(slices.Clone(identityAgentMandateCreateOptional), "confirmation")},
 	"createAgentMandateConfirmationChallenge": {Method: "POST", Path: identityMandates + "/confirmation-challenges",
 		Required: identityAgentMandateCreateRequired, Optional: identityAgentMandateCreateOptional},
-	"getAgentMandate":              {Method: "GET", Path: identityMandates + "/:mandateId"},
-	"listAgentMandates":            {Method: "GET", Path: identityMandates, Query: []string{"limit", "cursor", "status"}},
+	"getAgentMandate":   {Method: "GET", Path: identityMandates + "/:mandateId"},
+	"listAgentMandates": {Method: "GET", Path: identityMandates, Query: []string{"limit", "cursor", "status", "parentMandateId"}},
+	"revokeAllAgentMandates": {Method: "POST", Path: identityMandates + "/revoke-all",
+		Optional: identityAgentRevokeAllFields},
+	"searchAgentMandates": {Method: "POST", Path: identityMandates + "/search",
+		Required: []string{"subjectRef"}, Optional: []string{"status", "issuerId", "limit", "cursor"}},
+	"createAgentMandateDelegation": {Method: "POST", Path: identityMandates + "/:mandateId/delegations",
+		Required: []string{"subject", "agent", "validUntil", "agentProof", "idempotencyKey"},
+		Optional: []string{"limits", "scope", "validFrom", "actions", "tools", "audience", "velocity", "confirmationAbove", "integrity", "delegation"}},
+	"getAgentMandateChain":         {Method: "GET", Path: identityMandates + "/:mandateId/chain"},
 	"listAgentMandateReservations": {Method: "GET", Path: identityMandates + "/:mandateId/reservations", Query: []string{"limit", "cursor", "status"}},
+	"listAgentMandateSessions":     {Method: "GET", Path: identityMandates + "/:mandateId/sessions", Query: []string{"limit", "cursor", "status"}},
 	"revokeAgentMandate":           {Method: "POST", Path: identityMandates + "/:mandateId/revoke", Optional: []string{"reason"}},
 	"registerAgentConfirmationKey": {Method: "POST", Path: identityConfirmKeys, Required: identityAgentConfirmationKeyRegisterFields},
 	"listAgentConfirmationKeys": {Method: "POST", Path: identityConfirmKeys + "/query",

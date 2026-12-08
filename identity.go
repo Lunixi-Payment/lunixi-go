@@ -2,7 +2,11 @@ package lunixi
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"strconv"
+	"strings"
 )
 
 // IdentityClient — identity signals (/api/v1/identity/*), reached as
@@ -41,15 +45,22 @@ func newIdentityClient(c *Client) *IdentityClient {
 
 // AnalyzeSync analyses a session synchronously: subjectType, subjectId,
 // productContext, integrationMode, customer, device, session, source,
-// account, metadata, paymentId (all optional; subjectType and subjectId go
-// together). Returns {traceId, analysisStatus, riskFlags, reasonCodes,
-// identitySnapshot, …}.
+// account, metadata, paymentId, requestNonce (all optional; subjectType and
+// subjectId go together). Returns {traceId, analysisStatus, riskFlags,
+// reasonCodes, identitySnapshot, …}.
+//
+// Replay protection: the server refuses a synchronous analysis without
+// requestNonce (identity.analysis.nonce_required). Without one the SDK
+// generates a random nonce for the call (32 hex characters); every attempt of
+// the call sends the same nonce, so a repeat gets the stored result. Give
+// your own (1-200 characters) to repeat a call yourself; a nonce reused with
+// a different body is refused (identity.analysis.nonce_reuse).
 func (i *IdentityClient) AnalyzeSync(ctx context.Context, request map[string]any) (json.RawMessage, error) {
 	return i.analyze(ctx, "analyzeSync", request)
 }
 
 // Analyze queues the analysis and returns the traceId at once; the same
-// body as AnalyzeSync.
+// body (requestNonce included) as AnalyzeSync.
 func (i *IdentityClient) Analyze(ctx context.Context, request map[string]any) (json.RawMessage, error) {
 	return i.analyze(ctx, "analyze", request)
 }
@@ -113,11 +124,33 @@ func (i *IdentityClient) analyze(ctx context.Context, name string, request map[s
 	if (body["subjectType"] == nil) != (body["subjectId"] == nil) {
 		return nil, invalid("subjectType and subjectId go together")
 	}
+	if body["requestNonce"], err = identityRequestNonce(body["requestNonce"]); err != nil {
+		return nil, err
+	}
 	r, err := i.call(ctx, name, nil, nil, body)
 	if err != nil {
 		return nil, err
 	}
 	return r.Data, nil
+}
+
+// identityRequestNonce returns the caller's nonce (checked, never shown in an
+// error) or a new random one. It runs once per call, before the transport, so
+// a repeated attempt carries the same nonce and the server answers it
+// idempotently.
+func identityRequestNonce(value any) (string, error) {
+	if value == nil {
+		var b [16]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			panic("lunixi: random source unavailable")
+		}
+		return hex.EncodeToString(b[:]), nil
+	}
+	text, ok := value.(string)
+	if !ok || strings.TrimSpace(text) == "" || len([]rune(text)) > IdentityRequestNonceMaxLength {
+		return "", invalid("requestNonce must be a non-blank string of at most " + strconv.Itoa(IdentityRequestNonceMaxLength) + " characters")
+	}
+	return text, nil
 }
 
 func (i *IdentityClient) data(ctx context.Context, name, traceID string, query map[string]any) (json.RawMessage, error) {

@@ -38,7 +38,8 @@ func TestIdentityAnalyze(t *testing.T) {
 	if sent[0].URI != "/api/v1/identity/live-sessions/analyze-sync" || sent[0].Signed || !strings.Contains(string(sent[0].Body), `"device":{"deviceId":"fp_1","ipAddress":"203.0.113.7"}`) {
 		t.Fatalf("request %+v body %s", sent[0], sent[0].Body)
 	}
-	if sent[1].URI != "/api/v1/identity/live-sessions/analyze" || string(sent[1].Body) != `{"paymentId":"pay_1"}` {
+	var queued map[string]any
+	if err = json.Unmarshal(sent[1].Body, &queued); err != nil || sent[1].URI != "/api/v1/identity/live-sessions/analyze" || len(queued) != 2 || queued["paymentId"] != "pay_1" {
 		t.Fatalf("request %+v body %s", sent[1], sent[1].Body)
 	}
 	for name, request := range map[string]map[string]any{
@@ -49,6 +50,49 @@ func TestIdentityAnalyze(t *testing.T) {
 		fresh, recorded := newProductClient(t, 0, nil)
 		_, err := fresh.Identity.AnalyzeSync(ctx, request)
 		expectLocalError(t, name, err, recorded())
+	}
+}
+
+func TestIdentityAnalyzeRequestNonce(t *testing.T) {
+	client, requests := newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 200, `{"success":true,"data":{"traceId":"tr_1"}}`)
+	})
+	ctx := context.Background()
+	request := map[string]any{"paymentId": "pay_1"}
+	if _, err := client.Identity.AnalyzeSync(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Identity.Analyze(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Identity.AnalyzeSync(ctx, map[string]any{"paymentId": "pay_1", "requestNonce": "nonce-fixture-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := request["requestNonce"]; present {
+		t.Fatal("the caller's map was changed")
+	}
+	nonces := make([]string, 0, 3)
+	for _, sent := range requests() {
+		var body map[string]any
+		if err := json.Unmarshal(sent.Body, &body); err != nil {
+			t.Fatal(err)
+		}
+		nonce, _ := body["requestNonce"].(string)
+		nonces = append(nonces, nonce)
+	}
+	hex32 := func(text string) bool {
+		return len(text) == 32 && strings.Trim(text, "0123456789abcdef") == ""
+	}
+	if !hex32(nonces[0]) || !hex32(nonces[1]) || nonces[0] == nonces[1] || nonces[2] != "nonce-fixture-1" {
+		t.Fatalf("nonces %v", nonces)
+	}
+	for name, nonce := range map[string]any{"empty": "", "blank": "   ", "long": strings.Repeat("n", 201), "number": 42} {
+		fresh, recorded := newProductClient(t, 0, nil)
+		_, err := fresh.Identity.AnalyzeSync(ctx, map[string]any{"requestNonce": nonce})
+		expectLocalError(t, name, err, recorded())
+		if err == nil || !strings.Contains(err.Error(), "requestNonce must be") {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
 }
 
