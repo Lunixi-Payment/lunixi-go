@@ -19,7 +19,9 @@ import (
 // ListSessions returns CursorPage.
 //
 // Agents verifies an agent that called your API or MCP tool without a
-// browser; AgentMandates records what a user allowed an agent to do.
+// browser; AgentMandates records what a user allowed an agent to do;
+// AgentConfirmationKeys registers the user's passkey for confirming a
+// mandate or a held amount.
 type IdentityClient struct {
 	client *Client
 	// Agents verifies agents without a browser
@@ -27,10 +29,14 @@ type IdentityClient struct {
 	Agents *IdentityAgentsClient
 	// AgentMandates manages agent mandates (/api/v1/identity/agent-mandates).
 	AgentMandates *IdentityAgentMandatesClient
+	// AgentConfirmationKeys manages user confirmation keys
+	// (/api/v1/identity/agent-confirmation-keys).
+	AgentConfirmationKeys *IdentityAgentConfirmationKeysClient
 }
 
 func newIdentityClient(c *Client) *IdentityClient {
-	return &IdentityClient{client: c, Agents: &IdentityAgentsClient{client: c}, AgentMandates: &IdentityAgentMandatesClient{client: c}}
+	return &IdentityClient{client: c, Agents: &IdentityAgentsClient{client: c}, AgentMandates: &IdentityAgentMandatesClient{client: c},
+		AgentConfirmationKeys: &IdentityAgentConfirmationKeysClient{client: c}}
 }
 
 // AnalyzeSync analyses a session synchronously: subjectType, subjectId,

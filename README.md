@@ -440,6 +440,115 @@ evidence, err := client.Identity.Agents.Verify(ctx, lunixi.IdentityAgentVerifyRe
 - Mandates: `Get(ctx, id)`, `List(ctx, IdentityAgentMandateListFilters{Status: "active", Limit: 50, Cursor: page.NextCursor})`, `Revoke(ctx, id, reason)`. A mandate that is not yours returns `*APIError` with `StatusCode` 404 and `Code` `IdentityAgentErrorCodeMandateNotFound`.
 - Errors name the field, never its value: signature headers and customer references stay out of them.
 
+#### Action scope and two-step reservation
+
+A mandate can list the actions an agent may take (`Actions`, each with its own limits and a "user confirmation required" flag), the tools (`Tools`), the host (`Audience`), limits per time window (`Velocity`) and a confirmation threshold (`ConfirmationAbove`, a minor-unit string; `"0"` is valid). Action codes of catalog version 1 are in `IdentityAgentActions()` (`transfer.fast`, `account.transactions_read`, …); an unknown `<family>.<type>` code or `custom:<name>` is accepted too. Mandates without these fields behave as before.
+
+With `Reserve`, `Verify` holds the amount (or count) instead of debiting it. Confirm the hold once your tool succeeded, give it back when it failed:
+
+```go
+args := map[string]any{"amount": "12500", "currency": "TRY", "iban": "TR000000000000000000000001"}
+digest, err := lunixi.ArgumentsDigest(args) // "sha256:…"; integers only, pass amounts and decimals as strings
+reserve := true
+evidence, err := client.Identity.Agents.Verify(ctx, lunixi.IdentityAgentVerifyRequest{
+	AgentProof: proof, Surface: "mcp", IdempotencyKey: "transfer-42-verify",
+	MandateID: mandateID, Amount: "12500", Currency: "TRY", SubjectRef: "customer-42",
+	Action: "transfer.fast", ArgumentsDigest: digest, Reserve: &reserve, ReserveTTLSeconds: 120,
+})
+var answer struct {
+	MandateReservation *lunixi.IdentityAgentMandateReservation `json:"mandateReservation"`
+}
+_ = json.Unmarshal(evidence, &answer)
+// Performed only says the mandate was asked: the amount is held when Outcome is "allowed".
+if answer.MandateReservation == nil || !answer.MandateReservation.Performed || answer.MandateReservation.Outcome != "allowed" {
+	return // not held: Outcome / SkippedReason say why
+}
+id := answer.MandateReservation.ReservationID
+if toolErr := runTransfer(args); toolErr != nil {
+	_, _ = client.Identity.Agents.ReleaseReservation(ctx, id, lunixi.IdentityAgentReleaseReservationRequest{IdempotencyKey: "transfer-42-release"})
+	return
+}
+_, err = client.Identity.Agents.CommitReservation(ctx, id, lunixi.IdentityAgentCommitReservationRequest{
+	Amount: "12500", ArgumentsDigest: digest, IdempotencyKey: "transfer-42-commit",
+})
+```
+
+- `Reserve` and `Consume` cannot both be true; `ReserveTTLSeconds` (10-900, default 300) only with `Reserve`. A hold that is neither committed nor released is given back when it expires.
+- `Amount` is not needed with `MandateID` when `Action` is given (actions that move no money). `Context` also takes `AccountRef`, `LookbackDays`, `InstrumentRef` and `InstitutionRef` for actions limited by data scope or an allow-list.
+- Commit needs the same amount and digest as the hold. A hold that was not committed or released is an answer with `applied: false` and an `outcome` (`IdentityAgentReservationOutcomes()`; decode into `IdentityAgentReservationStep`), not an error. A reservation that does not exist returns `*APIError` with `StatusCode` 404 and `Code` `IdentityAgentErrorCodeReservationNotFound`.
+- The action-scope fields of a mandate answer decode into `IdentityAgentMandateScopeView` (`actions`, `tools`, `audience`, `velocity`, `confirmationAbove`, `actionCatalogVersion`, `actionUsage`); they are present only on a mandate created with them.
+- The mandate is evidence: it does not start or stop a payment. Your own rule decides.
+
+#### User confirmation with a passkey
+
+A mandate (or an action of it, or an amount above `ConfirmationAbove`) can ask for the user's own confirmation. The user confirms with a passkey on your domain; Lunixi verifies the assertion against the public key you registered.
+
+```go
+// Once per passkey: after your own registration ceremony, register its public key (JWK).
+_, err := client.Identity.AgentConfirmationKeys.Register(ctx, lunixi.IdentityAgentConfirmationKeyRegisterRequest{
+	Subject: lunixi.IdentityAgentMandateSubject{ID: "customer-42"}, CredentialID: credentialID,
+	PublicKey: lunixi.IdentityAgentConfirmationPublicKey{Kty: "EC", Crv: "P-256", X: x, Y: y},
+	Algorithm: "ES256", RPID: "shop.example.com",
+})
+
+agents := client.Identity.Agents // 1. Verify with Reserve held the amount (id = its reservationId)
+
+// 2. The user confirms the held amount: get a single-use challenge (5 minutes) ...
+raw, err := agents.CreateReservationConfirmationChallenge(ctx, id)
+var challenge lunixi.IdentityAgentConfirmationChallenge
+_ = json.Unmarshal(raw, &challenge)
+// ... your page runs the passkey prompt with challenge.Challenge (navigator.credentials.get) and posts the
+// assertion back, base64url as the browser returned it.
+raw, err = agents.ConfirmReservation(ctx, id, lunixi.IdentityAgentConfirmReservationRequest{
+	IdempotencyKey: "transfer-42-confirm",
+	Confirmation: &lunixi.IdentityAgentConfirmation{ChallengeID: challenge.ChallengeID, CredentialID: assertion.CredentialID,
+		ClientDataJSON: assertion.ClientDataJSON, AuthenticatorData: assertion.AuthenticatorData, Signature: assertion.Signature},
+})
+var confirmed lunixi.IdentityAgentReservationStep
+if err != nil || json.Unmarshal(raw, &confirmed) != nil || !confirmed.UserConfirmed {
+	return // confirmation_invalid: ConfirmationReason says why; the hold stays open
+}
+
+// 3. Your tool runs; 4. commit without an assertion, or release on failure (the amount comes back).
+if toolErr := runTransfer(args); toolErr != nil {
+	_, _ = agents.ReleaseReservation(ctx, id, lunixi.IdentityAgentReleaseReservationRequest{IdempotencyKey: "transfer-42-release"})
+	return
+}
+_, err = agents.CommitReservation(ctx, id, lunixi.IdentityAgentCommitReservationRequest{
+	Amount: "12500", ArgumentsDigest: digest, IdempotencyKey: "transfer-42-commit",
+})
+```
+
+- `ConfirmReservation` verifies the assertion and records it on the hold; the hold stays `reserved` until you commit or release it (or it expires). Outcomes: `confirmed`, `confirmation_invalid` (with `ConfirmationReason`), `reservation_expired`, `reservation_committed`, `reservation_released`; a hold that is already confirmed answers `confirmed` with `Applied` false. Every step answer (commit, confirm, release) carries `UserConfirmed`. `CommitReservation` also takes `Confirmation` directly, for a one-call commit.
+- A mandate is confirmed the same way: `AgentMandates.CreateConfirmationChallenge(ctx, request)` with the create request you are about to send (its `Confirmation` is not sent), then `AgentMandates.Create(ctx, request)` with exactly the same request and `Confirmation` set. An assertion that is not accepted creates no mandate (`*APIError`, 400, `IdentityAgentErrorCodeMandateConfirmationInvalid`, `details.reason`).
+- Without `Confirmation`, a commit of a hold that needs it answers `outcome: "confirmation_required"` and the hold stays open; a one-step debit (`Consume`) is refused with `confirmation_required`. `ConfirmationReason` of `confirmation_invalid` is one of `IdentityAgentConfirmationReasonCodes()`.
+- The SDK checks the shape and sizes of the assertion only. `AgentConfirmationKeys.List(ctx, IdentityAgentConfirmationKeyListRequest{…})` (the customer id travels in the body) and `Revoke(ctx, keyID)` manage the keys; a key (`IdentityAgentConfirmationKey`) never carries the public key or the raw credential id.
+- `AgentMandates.ListReservations(ctx, mandateID, IdentityAgentReservationListFilters{Status: "reserved"})` lists the holds of a mandate (`IdentityAgentReservationView`). A mandate answer decodes into `IdentityAgentMandateConfirmationView` for `userConfirmation` (`method`, `confirmed`, `confirmedAt`, `credentialIdHash`); after the customer's data was erased `subject.hash` is null and `subjectErasedAt` is set.
+- A mandate limited to one agent actor (`ActorID`) refuses a call that does not present that actor (`agent_mismatch`).
+
+#### Request body, policy recommendation and verification records
+
+When the agent's signature covers its request body, send the agent's `Content-Digest` header and your own digest of the body you received; `bodyBound` in the answer tells whether the body is the one the agent signed.
+
+```go
+raw, _ := io.ReadAll(r.Body) // exactly as received, before decoding
+signature.ContentDigest = r.Header.Get("Content-Digest")
+signature.BodyDigest = lunixi.ContentDigest(raw)
+evidence, err := client.Identity.Agents.Verify(ctx, lunixi.IdentityAgentVerifyRequest{
+	AgentProof: &lunixi.IdentityAgentProof{HTTPSignature: signature}, Surface: "api", IdempotencyKey: "order-42-verify",
+})
+var view lunixi.IdentityAgentVerifyResultView
+_ = json.Unmarshal(evidence, &view)
+// view.BodyBound: signature verified, covers content-digest, and the digests match
+if view.Recommendation != nil && view.Recommendation.Decision == "deny" { // only when you chose an agent policy
+	return refuseCall()
+}
+```
+
+- `ContentDigest(body)` returns `sha-256=:<base64>:` over the body bytes (a `string` is hashed as UTF-8). The raw body is never sent.
+- `Recommendation` (`Decision`: `allow`, `deny`, `require_confirmation`; `ReasonCodes`; `Policy`; `PolicyVersion`; with the `observe` policy also `WouldDecide`) is advice about the agent's call: it never starts or stops a payment and is not a fraud decision; your own rule still decides. A hold made by the same call stays held even when the decision is `deny`: release it yourself. `Agents.GetPolicy(ctx)` returns the policy you chose (`IdentityAgentPolicyView`; `Policy` is nil when none).
+- `Agents.ListVerifications(ctx, IdentityAgentVerificationListFilters{…})` and `Agents.GetVerification(ctx, verificationID)` read the durable record of every verification (`IdentityAgentVerificationRecord`). A record that is not found returns `*APIError` with `StatusCode` 404 and `Code` `IdentityAgentErrorCodeVerificationNotFound`.
+
 ## Marketplace sub-dealers
 
 `client.Marketplace` splits charges across sub-dealers and runs the sub-dealer lifecycle, commissions, payouts and the audit log.

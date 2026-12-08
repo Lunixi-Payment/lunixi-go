@@ -18,18 +18,25 @@ type FraudClient struct {
 	UkClaims *FraudUkClaimsClient
 	// NamedLists manages named lists ("@list:<slug>" in rule values).
 	NamedLists *FraudNamedListsClient
+	// HistoryImports uploads past events, outcome labels, list entries and
+	// declared customer profiles in batches before going live.
+	HistoryImports *FraudHistoryImportsClient
 }
 
 func newFraudClient(c *Client) *FraudClient {
-	return &FraudClient{client: c, UkClaims: &FraudUkClaimsClient{client: c}, NamedLists: &FraudNamedListsClient{client: c}}
+	return &FraudClient{client: c, UkClaims: &FraudUkClaimsClient{client: c}, NamedLists: &FraudNamedListsClient{client: c}, HistoryImports: &FraudHistoryImportsClient{client: c}}
 }
 
 var fraudFields = map[string]bool{
-	"integrationMode": true, "productContext": true, "transactionRef": true, "channel": true, "surface": true, "stage": true, "operationKind": true, "authModeRequested": true, "authModeApplied": true, "subMerchantRef": true, "subjectType": true, "subjectId": true, "paymentRail": true, "transferDirection": true, "merchantGroupIds": true, "paymentId": true, "payment": true, "bankTransfer": true, "cryptoTransfer": true, "walletOperation": true, "billPayment": true, "loanApplication": true, "payout": true, "customer": true, "device": true, "session": true, "merchant": true, "mobileApp": true, "telemetry": true, "metadata": true, "identitySnapshot": true, "identityAssertion": true,
+	"integrationMode": true, "productContext": true, "transactionRef": true, "channel": true, "surface": true, "stage": true, "operationKind": true, "authModeRequested": true, "authModeApplied": true, "subMerchantRef": true, "subjectType": true, "subjectId": true, "paymentRail": true, "transferDirection": true, "merchantGroupIds": true, "paymentId": true, "payment": true, "bankTransfer": true, "cryptoTransfer": true, "walletOperation": true, "billPayment": true, "loanApplication": true, "payout": true, "pointOfSale": true, "customer": true, "device": true, "session": true, "merchant": true, "mobileApp": true, "telemetry": true, "metadata": true, "identitySnapshot": true, "identityAssertion": true,
 }
 
 // Evaluate rejects unknown top-level fields, including tenantId, before
 // authentication. Tenant identity always comes from the merchant credential.
+// Data.warnings, when present, lists request fields that were missing
+// (FraudDecisionWarning); warnings are informational and never change the
+// decision. A card-present transaction sends channel FraudCardPresentChannel
+// and pointOfSale; only the pointOfSale key set is checked locally.
 func (f *FraudClient) Evaluate(ctx context.Context, body map[string]any) (*Response, error) {
 	if body == nil {
 		return nil, invalid("fraud request")
@@ -37,6 +44,11 @@ func (f *FraudClient) Evaluate(ctx context.Context, body map[string]any) (*Respo
 	for k := range body {
 		if !fraudFields[k] {
 			return nil, invalid("unknown fraud field")
+		}
+	}
+	if pos, ok := body["pointOfSale"]; ok && pos != nil {
+		if e := validatePointOfSale(pos); e != nil {
+			return nil, e
 		}
 	}
 	return f.client.Do(ctx, Request{Method: "POST", Path: "/api/v1/fraud/decisions/evaluate", Body: body})
