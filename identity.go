@@ -17,7 +17,21 @@ import (
 // probabilities and the identity snapshot, not an allow / review / block
 // verdict (that is the fraud decision). Calls return the envelope's data;
 // ListSessions returns CursorPage.
-type IdentityClient struct{ client *Client }
+//
+// Agents verifies an agent that called your API or MCP tool without a
+// browser; AgentMandates records what a user allowed an agent to do.
+type IdentityClient struct {
+	client *Client
+	// Agents verifies agents without a browser
+	// (POST /api/v1/identity/agents/verify).
+	Agents *IdentityAgentsClient
+	// AgentMandates manages agent mandates (/api/v1/identity/agent-mandates).
+	AgentMandates *IdentityAgentMandatesClient
+}
+
+func newIdentityClient(c *Client) *IdentityClient {
+	return &IdentityClient{client: c, Agents: &IdentityAgentsClient{client: c}, AgentMandates: &IdentityAgentMandatesClient{client: c}}
+}
 
 // AnalyzeSync analyses a session synchronously: subjectType, subjectId,
 // productContext, integrationMode, customer, device, session, source,

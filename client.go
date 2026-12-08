@@ -107,7 +107,7 @@ func New(config Config) (*Client, error) {
 	c.Insurance = &InsuranceClient{client: c}
 	c.Subscriptions = newSubscriptionsClient(c)
 	c.Kyc = &KycClient{client: c}
-	c.Identity = &IdentityClient{client: c}
+	c.Identity = newIdentityClient(c)
 	c.Marketplace = &MarketplaceClient{client: c}
 	return c, nil
 }

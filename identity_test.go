@@ -11,7 +11,7 @@ import (
 
 func TestIdentityRoutesAreBearerOnly(t *testing.T) {
 	for name, route := range IdentityRoutes() {
-		if route.StepUp || !strings.HasPrefix(route.Path, "/api/v1/identity/live-sessions") {
+		if route.StepUp || route.KeyRule() != "none" || !strings.HasPrefix(route.Path, "/api/v1/identity/") {
 			t.Errorf("%s: %+v", name, route)
 		}
 	}

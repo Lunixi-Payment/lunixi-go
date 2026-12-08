@@ -405,6 +405,41 @@ Requests and filters are maps checked against `SubscriptionRoutes()` (the same r
 
 `client.Identity` reads the device and account-linking signals of the browser fingerprint SDK: `AnalyzeSync` / `Analyze`, `AccountLinks`, `GetSession`, `RelatedSessions`, `Timeline`, `TopSources` and `ListSessions`. `IsIdentityDeviceShared(links, 2)` reports a device shared by two or more accounts; `IdentityLinkReasons` lists why. These are signals, not an allow / block verdict.
 
+### Agents calling your API or MCP tools
+
+When an AI agent calls your API or a tool of your own MCP server, there is no browser and no fingerprint. `client.Identity.Agents.Verify` checks the agent's HTTP message signature that reached your server and, optionally, an agent mandate: what the customer allowed the agent to do. The answer is evidence; Lunixi does not allow or deny anything, your rule decides.
+
+```go
+// Once: the customer allows an agent to pay up to TRY 500 per payment, TRY 2,000 in total.
+mandate, err := client.Identity.AgentMandates.Create(ctx, lunixi.IdentityAgentMandateCreateRequest{
+	Subject:    lunixi.IdentityAgentMandateSubject{ID: "customer-42"}, // your customer id, stored as a keyed hash
+	Agent:      lunixi.IdentityAgentMandateAgent{IssuerID: "agent.example", ActorID: "assistant-01"},
+	Limits:     lunixi.IdentityAgentMandateLimits{PerTransactionMax: "50000", TotalMax: "200000", Currency: "TRY"},
+	ValidUntil: time.Now().AddDate(0, 0, 30),
+})
+
+// Per call: forward the signature headers exactly as received.
+consume := true
+evidence, err := client.Identity.Agents.Verify(ctx, lunixi.IdentityAgentVerifyRequest{
+	AgentProof: &lunixi.IdentityAgentProof{HTTPSignature: &lunixi.IdentityAgentHTTPSignature{
+		Signature: r.Header.Get("Signature"), SignatureInput: r.Header.Get("Signature-Input"), SignatureAgent: r.Header.Get("Signature-Agent"),
+		Method: r.Method, Authority: r.Host, Path: r.URL.Path, Query: r.URL.RawQuery,
+	}},
+	Surface:        "mcp",
+	IdempotencyKey: "order-42-attempt-1",
+	MandateID:      mandateID, Amount: "12500", Currency: "TRY", SubjectRef: "customer-42",
+	Consume:        &consume,
+})
+// evidence: agent.classification is verified_agent, verification_failed, none, …
+```
+
+- Only an HTTP message signature is accepted as proof. An agent that cannot be verified is an answer (`verification_failed` or `none`), not an error.
+- `Authority` must be one of the allowed origins of your active publishable key for identity; otherwise the signature is reported as failed.
+- `Consume` debits the mandate only for a verified agent, with `SubjectRef`, and a signature with a nonce; otherwise `mandateConsumption.skippedReason` says why not. The same `IdempotencyKey` (a body field, not a header) returns the first answer (`replayed: true`) and never debits twice; the same key with another request is 409 `IdentityAgentErrorCodeVerifyIdempotencyConflict`.
+- The signed evidence (`proof.token`) and the signed mandate (`documentJws`) come back only when signed with an asymmetric key (`proof.verifiable`, `documentVerifiable` true).
+- Mandates: `Get(ctx, id)`, `List(ctx, IdentityAgentMandateListFilters{Status: "active", Limit: 50, Cursor: page.NextCursor})`, `Revoke(ctx, id, reason)`. A mandate that is not yours returns `*APIError` with `StatusCode` 404 and `Code` `IdentityAgentErrorCodeMandateNotFound`.
+- Errors name the field, never its value: signature headers and customer references stay out of them.
+
 ## Marketplace sub-dealers
 
 `client.Marketplace` splits charges across sub-dealers and runs the sub-dealer lifecycle, commissions, payouts and the audit log.

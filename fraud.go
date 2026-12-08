@@ -16,10 +16,12 @@ type FraudClient struct {
 	client *Client
 	// UkClaims records UK APP reimbursement claims.
 	UkClaims *FraudUkClaimsClient
+	// NamedLists manages named lists ("@list:<slug>" in rule values).
+	NamedLists *FraudNamedListsClient
 }
 
 func newFraudClient(c *Client) *FraudClient {
-	return &FraudClient{client: c, UkClaims: &FraudUkClaimsClient{client: c}}
+	return &FraudClient{client: c, UkClaims: &FraudUkClaimsClient{client: c}, NamedLists: &FraudNamedListsClient{client: c}}
 }
 
 var fraudFields = map[string]bool{

@@ -472,7 +472,19 @@ func TestCatalogKycValues(t *testing.T) {
 
 func TestCatalogIdentityValues(t *testing.T) {
 	compareLists(t, catalogGroups(t, "identity"), map[string][]string{
-		"IDENTITY_ANALYZE_FIELDS": IdentityAnalyzeFields(),
+		"IDENTITY_ANALYZE_FIELDS":                  IdentityAnalyzeFields(),
+		"IDENTITY_AGENT_VERIFY_FIELDS":             IdentityAgentVerifyFields(),
+		"IDENTITY_AGENT_MANDATE_CREATE_FIELDS":     IdentityAgentMandateCreateFields(),
+		"IDENTITY_AGENT_SURFACES":                  IdentityAgentSurfaces(),
+		"IDENTITY_AGENT_PRODUCT_CONTEXTS":          IdentityAgentProductContexts(),
+		"IDENTITY_AGENT_CLASSIFICATIONS":           IdentityAgentClassifications(),
+		"IDENTITY_AGENT_MANDATE_EVIDENCE_STATUSES": IdentityAgentMandateEvidenceStatuses(),
+		"IDENTITY_AGENT_MANDATE_STATUSES":          IdentityAgentMandateStatuses(),
+		"IDENTITY_AGENT_MANDATE_REASON_CODES":      IdentityAgentMandateReasonCodes(),
+		"IDENTITY_AGENT_CONSUMPTION_SKIP_REASONS":  IdentityAgentConsumptionSkipReasons(),
+	})
+	compareEnums(t, catalogGroups(t, "identity"), map[string][]string{
+		"IdentityAgentErrorCode": IdentityAgentErrorCodes(),
 	})
 }
 

@@ -65,3 +65,15 @@ targetRules = ["generic-api-key"]
 paths = ['''(?:^|/)marketplace_test\.go$''']
 regexTarget = "secret"
 regexes = ['''\Amarketplace\-key\-0001\z''']
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Exact reviewed synthetic ES256 proof token (header alg ES256, empty payload, signature sig) in the identity agent test only"
+condition = "AND"
+regexTarget = "secret"
+paths = ["(^|[/\\\\])identity_agents_test\\.go\\z"]
+regexes = [
+  "\\AeyJhbGciOiJFUzI1NiJ9\\.e30\\.c2ln\\z",
+]
