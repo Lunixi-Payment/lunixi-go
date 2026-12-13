@@ -165,6 +165,19 @@ func TestCatalogWalletValues(t *testing.T) {
 		"WalletQrImageFormat.ALL":          WalletQRImageFormats(),
 		"WalletBulkTargetType.ALL":         WalletBulkTargetTypes(),
 		"WalletCorporateAccountStatus.ALL": WalletCorporateAccountStatuses(),
+		"WalletFeeOperationType.ALL":       WalletFeeOperationTypes(),
+		"WalletOperationType.ALL":          WalletOperationTypes(),
+		"WalletFeeResultKind.ALL":          WalletFeeResultKinds(),
+		"WalletFeeReason.ALL":              WalletFeeReasons(),
+		"WalletFeeRail.ALL":                WalletFeeRails(),
+		"WalletFeeRecipientType.ALL":       WalletFeeRecipientTypes(),
+		"WalletFeeSpendRegion.ALL":         WalletFeeSpendRegions(),
+		"WalletFeeCardEntryMode.ALL":       WalletFeeCardEntryModes(),
+		"WalletFeeClamp.ALL":               WalletFeeClamps(),
+		"WalletFeeAllowanceUnit.ALL":       WalletFeeAllowanceUnits(),
+		"WalletFeeAllowancePeriod.ALL":     WalletFeeAllowancePeriods(),
+		"WalletInitiationChannel.ALL":      WalletInitiationChannels(),
+		"WalletCardFeeStatus.ALL":          WalletCardFeeStatuses(),
 	})
 	if got, want := walletAmountPattern.String(), catalogPattern(t, groups, "AMOUNT_PATTERN"); got != want {
 		t.Errorf("amount pattern %s, catalog %s", got, want)

@@ -68,7 +68,7 @@ var walletPortalRoutes = map[string]Route{
 
 	// Wallet-to-wallet transfer
 	"quoteW2W":    {Method: "POST", Path: walletPortalBase + "/me/transfers/w2w/quote", Required: []string{"sourceWalletAccountId", "amount", "currency"}, Optional: []string{"easyAddressResolutionId", "destinationWalletNo", "destinationPhone", "paymentPurpose"}},
-	"initiateW2W": {Method: "POST", Path: walletPortalBase + "/me/transfers/w2w", IdempotencyKey: true, Required: []string{"sourceWalletAccountId", "amount", "currency"}, Optional: []string{"easyAddressResolutionId", "destinationWalletNo", "destinationPhone", "paymentPurpose", "scheduleVersionId", "locale"}},
+	"initiateW2W": {Method: "POST", Path: walletPortalBase + "/me/transfers/w2w", IdempotencyKey: true, Required: []string{"sourceWalletAccountId", "amount", "currency"}, Optional: []string{"easyAddressResolutionId", "destinationWalletNo", "destinationPhone", "paymentPurpose", "scheduleVersionId", "feeQuoteToken", "locale"}},
 	"completeW2W": {Method: "POST", Path: walletPortalBase + "/me/transfers/w2w/:operationId/complete", IdempotencyKey: true, Required: []string{"integrityHash", "nonce"}, Optional: []string{"otpCode", "trustedActionToken"}},
 
 	// Step-up of a money operation: wallet password + a code bound to the
@@ -137,6 +137,7 @@ var walletPortalTransferRules = map[string]fieldRule{
 	"currency":                walletPortalCurrency,
 	"paymentPurpose":          walletPortalText(64),
 	"scheduleVersionId":       walletPortalText(64),
+	"feeQuoteToken":           walletPortalText(2048),
 	"locale":                  walletPortalText(8),
 }
 

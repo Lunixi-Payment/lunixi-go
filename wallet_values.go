@@ -1,6 +1,7 @@
 package lunixi
 
 import (
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -64,6 +65,276 @@ const (
 	WalletCorporateAccountStatusArchived = "ARCHIVED"
 )
 
+// Movements a fee can be defined for: operationType of Fees.Quote (15). Card
+// spending (CARD_AUTH) is charged on the authorisation.
+const (
+	WalletFeeOperationTypeW2WTransfer      = "W2W_TRANSFER"
+	WalletFeeOperationTypeW2IBANWithdraw   = "W2IBAN_WITHDRAW"
+	WalletFeeOperationTypeWithdrawBank     = "WITHDRAW_BANK"
+	WalletFeeOperationTypeTopupCard        = "TOPUP_CARD"
+	WalletFeeOperationTypeTopupAgent       = "TOPUP_AGENT"
+	WalletFeeOperationTypePaymentBuy       = "PAYMENT_BUY"
+	WalletFeeOperationTypeBillPay          = "BILL_PAY"
+	WalletFeeOperationTypeCashoutATM       = "CASHOUT_ATM"
+	WalletFeeOperationTypeCashoutQR        = "CASHOUT_QR"
+	WalletFeeOperationTypeTopupTransfer    = "TOPUP_TRANSFER"
+	WalletFeeOperationTypeBulkPayoutWallet = "BULK_PAYOUT_WALLET"
+	WalletFeeOperationTypeBulkPayoutIBAN   = "BULK_PAYOUT_IBAN"
+	WalletFeeOperationTypeCryptoSwap       = "CRYPTO_SWAP"
+	WalletFeeOperationTypeCryptoTransfer   = "CRYPTO_TRANSFER"
+	WalletFeeOperationTypeCardAuth         = "CARD_AUTH"
+)
+
+var walletFeeOperationTypes = []string{WalletFeeOperationTypeW2WTransfer, WalletFeeOperationTypeW2IBANWithdraw, WalletFeeOperationTypeWithdrawBank, WalletFeeOperationTypeTopupCard, WalletFeeOperationTypeTopupAgent, WalletFeeOperationTypePaymentBuy, WalletFeeOperationTypeBillPay, WalletFeeOperationTypeCashoutATM, WalletFeeOperationTypeCashoutQR, WalletFeeOperationTypeTopupTransfer, WalletFeeOperationTypeBulkPayoutWallet, WalletFeeOperationTypeBulkPayoutIBAN, WalletFeeOperationTypeCryptoSwap, WalletFeeOperationTypeCryptoTransfer, WalletFeeOperationTypeCardAuth}
+
+// WalletFeeOperationTypes lists every WalletFeeOperationType value.
+func WalletFeeOperationTypes() []string { return slices.Clone(walletFeeOperationTypes) }
+
+// operationType of an operation (Operations.Get, Operations.List).
+const (
+	WalletOperationTypeW2WTransfer       = "W2W_TRANSFER"
+	WalletOperationTypeW2IBANWithdraw    = "W2IBAN_WITHDRAW"
+	WalletOperationTypeWithdrawBank      = "WITHDRAW_BANK"
+	WalletOperationTypeTopupCard         = "TOPUP_CARD"
+	WalletOperationTypeTopupTransfer     = "TOPUP_TRANSFER"
+	WalletOperationTypeTopupAgent        = "TOPUP_AGENT"
+	WalletOperationTypeTopupRefund       = "TOPUP_REFUND"
+	WalletOperationTypePaymentBuy        = "PAYMENT_BUY"
+	WalletOperationTypeRefundCredit      = "REFUND_CREDIT"
+	WalletOperationTypeCashoutATM        = "CASHOUT_ATM"
+	WalletOperationTypeCashoutQR         = "CASHOUT_QR"
+	WalletOperationTypeBillPay           = "BILL_PAY"
+	WalletOperationTypeCryptoSwap        = "CRYPTO_SWAP"
+	WalletOperationTypeCardAuth          = "CARD_AUTH"
+	WalletOperationTypeFeeGoodwillCredit = "FEE_GOODWILL_CREDIT"
+)
+
+var walletOperationTypes = []string{WalletOperationTypeW2WTransfer, WalletOperationTypeW2IBANWithdraw, WalletOperationTypeWithdrawBank, WalletOperationTypeTopupCard, WalletOperationTypeTopupTransfer, WalletOperationTypeTopupAgent, WalletOperationTypeTopupRefund, WalletOperationTypePaymentBuy, WalletOperationTypeRefundCredit, WalletOperationTypeCashoutATM, WalletOperationTypeCashoutQR, WalletOperationTypeBillPay, WalletOperationTypeCryptoSwap, WalletOperationTypeCardAuth, WalletOperationTypeFeeGoodwillCredit}
+
+// WalletOperationTypes lists every WalletOperationType value.
+func WalletOperationTypes() []string { return slices.Clone(walletOperationTypes) }
+
+// resultKind of a fee quote and feeResultKind of an operation.
+const (
+	WalletFeeResultKindNoTariff  = "NO_TARIFF"
+	WalletFeeResultKindTariff    = "TARIFF"
+	WalletFeeResultKindOwnFee    = "OWN_FEE"
+	WalletFeeResultKindDiscount  = "DISCOUNT"
+	WalletFeeResultKindFree      = "FREE"
+	WalletFeeResultKindAllowance = "ALLOWANCE"
+)
+
+var walletFeeResultKinds = []string{WalletFeeResultKindNoTariff, WalletFeeResultKindTariff, WalletFeeResultKindOwnFee, WalletFeeResultKindDiscount, WalletFeeResultKindFree, WalletFeeResultKindAllowance}
+
+// WalletFeeResultKinds lists every WalletFeeResultKind value.
+func WalletFeeResultKinds() []string { return slices.Clone(walletFeeResultKinds) }
+
+// feeReason the customer portal returns (no internal rule key).
+const (
+	WalletFeeReasonNoFee     = "NO_FEE"
+	WalletFeeReasonTariff    = "TARIFF"
+	WalletFeeReasonOwnFee    = "OWN_FEE"
+	WalletFeeReasonDiscount  = "DISCOUNT"
+	WalletFeeReasonFree      = "FREE"
+	WalletFeeReasonAllowance = "ALLOWANCE"
+)
+
+var walletFeeReasons = []string{WalletFeeReasonNoFee, WalletFeeReasonTariff, WalletFeeReasonOwnFee, WalletFeeReasonDiscount, WalletFeeReasonFree, WalletFeeReasonAllowance}
+
+// WalletFeeReasons lists every WalletFeeReason value.
+func WalletFeeReasons() []string { return slices.Clone(walletFeeReasons) }
+
+// rail of a fee quote (IBAN transfer / bank withdrawal).
+const (
+	WalletFeeRailFast   = "FAST"
+	WalletFeeRailEFT    = "EFT"
+	WalletFeeRailHavale = "HAVALE"
+)
+
+// recipientType of a fee quote (wallet-to-wallet transfer).
+const (
+	WalletFeeRecipientTypePersonal = "PERSONAL"
+	WalletFeeRecipientTypeBusiness = "BUSINESS"
+)
+
+// spendRegion of a card spending (CARD_AUTH) fee quote.
+const (
+	WalletFeeSpendRegionDomestic      = "DOMESTIC"
+	WalletFeeSpendRegionInternational = "INTERNATIONAL"
+)
+
+// cardEntryMode of a card spending (CARD_AUTH) fee quote: how the card was
+// used.
+const (
+	WalletFeeCardEntryModeContactless = "CONTACTLESS"
+	WalletFeeCardEntryModeChip        = "CHIP"
+	WalletFeeCardEntryModeEcommerce   = "ECOMMERCE"
+	WalletFeeCardEntryModeOther       = "OTHER"
+)
+
+// clamp of a fee quote: raised to the minimum or cut to the maximum.
+const (
+	WalletFeeClampMin = "MIN"
+	WalletFeeClampMax = "MAX"
+)
+
+// Unit of a free allowance: movements or a minor-unit amount.
+const (
+	WalletFeeAllowanceUnitCount  = "COUNT"
+	WalletFeeAllowanceUnitAmount = "AMOUNT"
+)
+
+// Period of a free allowance.
+const (
+	WalletFeeAllowancePeriodDay      = "DAY"
+	WalletFeeAllowancePeriodWeek     = "WEEK"
+	WalletFeeAllowancePeriodMonth    = "MONTH"
+	WalletFeeAllowancePeriodYear     = "YEAR"
+	WalletFeeAllowancePeriodLifetime = "LIFETIME"
+)
+
+// initiationChannel of an operation: where it was started (set by the gateway).
+const (
+	WalletInitiationChannelApp         = "APP"
+	WalletInitiationChannelAPI         = "API"
+	WalletInitiationChannelPanel       = "PANEL"
+	WalletInitiationChannelQRMerchant  = "QR_MERCHANT"
+	WalletInitiationChannelQRP2P       = "QR_P2P"
+	WalletInitiationChannelTerminal    = "TERMINAL"
+	WalletInitiationChannelCPM         = "CPM"
+	WalletInitiationChannelInvoice     = "INVOICE"
+	WalletInitiationChannelAgent       = "AGENT"
+	WalletInitiationChannelATM         = "ATM"
+	WalletInitiationChannelCardNetwork = "CARD_NETWORK"
+	WalletInitiationChannelBankInbound = "BANK_INBOUND"
+	WalletInitiationChannelBulk        = "BULK"
+	WalletInitiationChannelSystem      = "SYSTEM"
+)
+
+var walletInitiationChannels = []string{WalletInitiationChannelApp, WalletInitiationChannelAPI, WalletInitiationChannelPanel, WalletInitiationChannelQRMerchant, WalletInitiationChannelQRP2P, WalletInitiationChannelTerminal, WalletInitiationChannelCPM, WalletInitiationChannelInvoice, WalletInitiationChannelAgent, WalletInitiationChannelATM, WalletInitiationChannelCardNetwork, WalletInitiationChannelBankInbound, WalletInitiationChannelBulk, WalletInitiationChannelSystem}
+
+// WalletInitiationChannels lists every WalletInitiationChannel value.
+func WalletInitiationChannels() []string { return slices.Clone(walletInitiationChannels) }
+
+var walletFeeRails = []string{WalletFeeRailFast, WalletFeeRailEFT, WalletFeeRailHavale}
+
+// WalletFeeRails lists every WalletFeeRail value.
+func WalletFeeRails() []string { return slices.Clone(walletFeeRails) }
+
+var walletFeeRecipientTypes = []string{WalletFeeRecipientTypePersonal, WalletFeeRecipientTypeBusiness}
+
+// WalletFeeRecipientTypes lists every WalletFeeRecipientType value.
+func WalletFeeRecipientTypes() []string { return slices.Clone(walletFeeRecipientTypes) }
+
+var walletFeeSpendRegions = []string{WalletFeeSpendRegionDomestic, WalletFeeSpendRegionInternational}
+
+// WalletFeeSpendRegions lists every WalletFeeSpendRegion value.
+func WalletFeeSpendRegions() []string { return slices.Clone(walletFeeSpendRegions) }
+
+var walletFeeCardEntryModes = []string{WalletFeeCardEntryModeContactless, WalletFeeCardEntryModeChip, WalletFeeCardEntryModeEcommerce, WalletFeeCardEntryModeOther}
+
+// WalletFeeCardEntryModes lists every WalletFeeCardEntryMode value.
+func WalletFeeCardEntryModes() []string { return slices.Clone(walletFeeCardEntryModes) }
+
+var walletFeeClamps = []string{WalletFeeClampMin, WalletFeeClampMax}
+
+// WalletFeeClamps lists every WalletFeeClamp value.
+func WalletFeeClamps() []string { return slices.Clone(walletFeeClamps) }
+
+var walletFeeAllowanceUnits = []string{WalletFeeAllowanceUnitCount, WalletFeeAllowanceUnitAmount}
+
+// WalletFeeAllowanceUnits lists every WalletFeeAllowanceUnit value.
+func WalletFeeAllowanceUnits() []string { return slices.Clone(walletFeeAllowanceUnits) }
+
+var walletFeeAllowancePeriods = []string{WalletFeeAllowancePeriodDay, WalletFeeAllowancePeriodWeek, WalletFeeAllowancePeriodMonth, WalletFeeAllowancePeriodYear, WalletFeeAllowancePeriodLifetime}
+
+// WalletFeeAllowancePeriods lists every WalletFeeAllowancePeriod value.
+func WalletFeeAllowancePeriods() []string { return slices.Clone(walletFeeAllowancePeriods) }
+
+// feeStatus of a card spend (portal card movements): NONE no fee; RESERVED the
+// authorisation is open, the reserved fee is shown; CHARGED the spend cleared,
+// the fee taken is shown; RETURNED declined, reversed or expired — the
+// reserved fee is shown and totalCharge is "0".
+const (
+	WalletCardFeeStatusNone     = "NONE"
+	WalletCardFeeStatusReserved = "RESERVED"
+	WalletCardFeeStatusCharged  = "CHARGED"
+	WalletCardFeeStatusReturned = "RETURNED"
+)
+
+var walletCardFeeStatuses = []string{WalletCardFeeStatusNone, WalletCardFeeStatusReserved, WalletCardFeeStatusCharged, WalletCardFeeStatusReturned}
+
+// WalletCardFeeStatuses lists every WalletCardFeeStatus value.
+func WalletCardFeeStatuses() []string { return slices.Clone(walletCardFeeStatuses) }
+
+// walletBulkInsufficientFundsDetailFields are the details of 422
+// WALLET_BULK_INSUFFICIENT_FUNDS: minor-unit amounts in the batch currency.
+var walletBulkInsufficientFundsDetailFields = []string{"requiredMinor", "availableMinor", "shortfallMinor", "amountMinor", "feeTotalMinor", "taxTotalMinor", "currency"}
+
+// WalletBulkInsufficientFundsDetailFields lists the APIError.Details keys of a
+// 422 WALLET_BULK_INSUFFICIENT_FUNDS (requiredMinor = amounts + fees + taxes,
+// shortfallMinor = what is missing).
+func WalletBulkInsufficientFundsDetailFields() []string {
+	return slices.Clone(walletBulkInsufficientFundsDetailFields)
+}
+
+// WalletFeeRefundPurposePrefix starts the paymentPurpose of a fee refund
+// credit (operationType FEE_GOODWILL_CREDIT): FEE_REFUND:<movement>.
+const WalletFeeRefundPurposePrefix = "FEE_REFUND:"
+
+var walletFeeRefundMovement = regexp.MustCompile(`^[A-Z0-9_]{1,48}$`)
+
+// WalletFeeRefundMovement returns the movement whose fee a fee refund credit
+// returned (FEE_REFUND:CASHOUT_ATM → CASHOUT_ATM) and false for any other
+// purpose. The credit's destinationRef is the record the fee was taken on.
+func WalletFeeRefundMovement(paymentPurpose string) (string, bool) {
+	value := strings.TrimSpace(paymentPurpose)
+	movement, ok := strings.CutPrefix(value, WalletFeeRefundPurposePrefix)
+	if !ok || !walletFeeRefundMovement.MatchString(movement) {
+		return "", false
+	}
+	return movement, true
+}
+
+// Fee related error codes of the wallet routes.
+const (
+	// WalletFeeErrorValidation is 400; with a "quote expired: … re-quote
+	// required" message the fee changed since the quote.
+	WalletFeeErrorValidation = "WALLET_VALIDATION"
+	// WalletFeeErrorQuoteInvalid is 400: the feeQuoteToken sent back was
+	// altered or is not readable. Quote again.
+	WalletFeeErrorQuoteInvalid = "WALLET_INTEGRITY_INVALID"
+	// WalletFeeErrorBulkInsufficientFunds is 422: a bulk payout with fees whose
+	// balance does not cover amounts + fees + taxes.
+	WalletFeeErrorBulkInsufficientFunds = "WALLET_BULK_INSUFFICIENT_FUNDS"
+	// WalletFeeErrorTopupAmountTooLow is 422: a card top-up whose fee + tax is
+	// not less than the amount, so nothing would reach the wallet. The card is
+	// not charged; ask for a higher amount (the fee quote flags it with
+	// amountTooLow).
+	WalletFeeErrorTopupAmountTooLow = "WALLET_TOPUP_AMOUNT_TOO_LOW"
+	// WalletFeeErrorAllowanceExhausted: the customer's free allowance was used
+	// up by another operation.
+	WalletFeeErrorAllowanceExhausted = "WALLET_FEE_ALLOWANCE_EXHAUSTED"
+)
+
+var walletFeeRequoteMessage = regexp.MustCompile(`(?i)quote expired:.*re-quote required`)
+
+// IsWalletFeeRequoteRequired reports whether an Initiate… call was refused
+// because the fee shown to the customer is no longer the fee that would be
+// charged (the fee changed, the feeQuoteToken expired after 10 minutes, or it
+// belongs to another request). Quote again, show the new fee and ask the
+// customer to confirm again; do not retry silently.
+//
+// APIError carries no gateway message (by design); use
+// IsWalletFeeRequoteError on a returned error, which also reads the safe
+// APIError.Reason the client sets for this refusal.
+func IsWalletFeeRequoteRequired(code, message string) bool {
+	if code == WalletFeeErrorQuoteInvalid {
+		return true
+	}
+	return code == WalletFeeErrorValidation && walletFeeRequoteMessage.MatchString(message)
+}
+
 // WalletIdempotencyKeyMax is the longest wallet Idempotency-Key (the gateway
 // accepts 1–128 characters).
 const WalletIdempotencyKeyMax = 128
@@ -116,21 +387,25 @@ var walletRoutes = map[string]Route{
 	"offboardCorporateEmployees": {Method: "POST", Path: "/api/v1/wallet/corporate-accounts/:corporateAccountId/employees/offboard", IdempotencyKey: true, Required: []string{"rows"}, Optional: []string{"reason"}},
 
 	// Fees
-	"quoteFees": {Method: "POST", Path: "/api/v1/wallet/fees/quote", Required: []string{"programId", "operationType", "currency", "amount"}, Optional: []string{"at"}},
+	// endUserId: fee rules for this customer + a signed feeQuoteToken in the
+	// answer. rail, recipientType, merchantEndUserId: context of the fee rules.
+	// merchantCode (4 digits), spendRegion, cardEntryMode: card spending
+	// (operationType CARD_AUTH) only; the gateway refuses them otherwise.
+	"quoteFees": {Method: "POST", Path: "/api/v1/wallet/fees/quote", Required: []string{"programId", "operationType", "currency", "amount"}, Optional: []string{"at", "endUserId", "rail", "recipientType", "merchantEndUserId", "merchantCode", "spendRegion", "cardEntryMode"}},
 
 	// Wallet-to-wallet transfers
 	"quoteW2W":    {Method: "POST", Path: "/api/v1/wallet/transfers/w2w/quote", Required: []string{"endUserId", "sourceWalletAccountId", "amount", "currency"}, Optional: []string{"destinationWalletNo", "destinationPhone", "paymentPurpose"}},
-	"initiateW2W": {Method: "POST", Path: "/api/v1/wallet/transfers/w2w", IdempotencyKey: true, Required: []string{"endUserId", "sourceWalletAccountId", "amount", "currency"}, Optional: []string{"destinationWalletNo", "destinationPhone", "paymentPurpose", "scheduleVersionId", "otpDestination", "otpChannel", "locale"}},
+	"initiateW2W": {Method: "POST", Path: "/api/v1/wallet/transfers/w2w", IdempotencyKey: true, Required: []string{"endUserId", "sourceWalletAccountId", "amount", "currency"}, Optional: []string{"destinationWalletNo", "destinationPhone", "paymentPurpose", "scheduleVersionId", "feeQuoteToken", "otpDestination", "otpChannel", "locale"}},
 	"completeW2W": {Method: "POST", Path: "/api/v1/wallet/transfers/w2w/:operationId/complete", IdempotencyKey: true, Required: []string{"endUserId", "operationId", "integrityHash", "nonce"}, Optional: []string{"otpCode", "trustedActionToken"}},
 
 	// Transfers to an IBAN
 	"quoteW2Iban":    {Method: "POST", Path: "/api/v1/wallet/transfers/w2iban/quote", Required: []string{"endUserId", "sourceWalletAccountId", "beneficiaryName", "iban", "amount", "currency"}, Optional: []string{"bankCode", "paymentPurpose"}},
-	"initiateW2Iban": {Method: "POST", Path: "/api/v1/wallet/transfers/w2iban", IdempotencyKey: true, Required: []string{"endUserId", "sourceWalletAccountId", "beneficiaryName", "iban", "amount", "currency"}, Optional: []string{"bankCode", "paymentPurpose", "scheduleVersionId", "otpDestination", "otpChannel", "locale"}},
+	"initiateW2Iban": {Method: "POST", Path: "/api/v1/wallet/transfers/w2iban", IdempotencyKey: true, Required: []string{"endUserId", "sourceWalletAccountId", "beneficiaryName", "iban", "amount", "currency"}, Optional: []string{"bankCode", "paymentPurpose", "scheduleVersionId", "feeQuoteToken", "otpDestination", "otpChannel", "locale"}},
 	"completeW2Iban": {Method: "POST", Path: "/api/v1/wallet/transfers/w2iban/:operationId/complete", IdempotencyKey: true, Required: []string{"endUserId", "operationId", "integrityHash", "nonce"}, Optional: []string{"otpCode", "trustedActionToken"}},
 
 	// Withdrawals to the end user's own bank account
 	"quoteBankWithdrawal":    {Method: "POST", Path: "/api/v1/wallet/withdrawals/bank/quote", Required: []string{"endUserId", "sourceWalletAccountId", "beneficiaryName", "iban", "amount", "currency"}, Optional: []string{"bankCode", "paymentPurpose"}},
-	"initiateBankWithdrawal": {Method: "POST", Path: "/api/v1/wallet/withdrawals/bank", IdempotencyKey: true, Required: []string{"endUserId", "sourceWalletAccountId", "beneficiaryName", "iban", "amount", "currency"}, Optional: []string{"bankCode", "paymentPurpose", "scheduleVersionId", "otpDestination", "otpChannel", "locale"}},
+	"initiateBankWithdrawal": {Method: "POST", Path: "/api/v1/wallet/withdrawals/bank", IdempotencyKey: true, Required: []string{"endUserId", "sourceWalletAccountId", "beneficiaryName", "iban", "amount", "currency"}, Optional: []string{"bankCode", "paymentPurpose", "scheduleVersionId", "feeQuoteToken", "otpDestination", "otpChannel", "locale"}},
 	"completeBankWithdrawal": {Method: "POST", Path: "/api/v1/wallet/withdrawals/bank/:operationId/complete", IdempotencyKey: true, Required: []string{"endUserId", "operationId", "integrityHash", "nonce"}, Optional: []string{"otpCode", "trustedActionToken"}},
 	"getWithdrawal":          {Method: "GET", Path: "/api/v1/wallet/withdrawals/:operationId"},
 
@@ -499,3 +774,15 @@ func walletRoute(path string) bool {
 
 // validWalletIdempotency: 1–128 printable ASCII characters without spaces.
 func validWalletIdempotency(key string) bool { return safeHeader(key, WalletIdempotencyKeyMax) }
+
+// IsWalletFeeRequoteError reports whether err is an Initiate… refusal because
+// the fee changed since the quote (WALLET_INTEGRITY_INVALID, or
+// WALLET_VALIDATION with APIError.Reason APIErrorReasonFeeRequoteRequired).
+func IsWalletFeeRequoteError(err error) bool {
+	var api *APIError
+	if !errors.As(err, &api) {
+		return false
+	}
+	return api.Code == WalletFeeErrorQuoteInvalid ||
+		(api.Code == WalletFeeErrorValidation && api.Reason == APIErrorReasonFeeRequoteRequired)
+}

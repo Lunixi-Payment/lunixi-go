@@ -525,13 +525,44 @@ func (c *Client) exchange(ctx context.Context, method, path string, body []byte,
 
 func apiError(r *Response) *APIError {
 	var value struct {
-		Code string `json:"code"`
+		Code    string          `json:"code"`
+		Message string          `json:"message"`
+		Details json.RawMessage `json:"details"`
 	}
 	_ = json.Unmarshal(r.Envelope, &value)
 	if !safeCode.MatchString(value.Code) {
 		value.Code = "HTTP_ERROR"
 	}
-	return &APIError{StatusCode: r.StatusCode, Code: value.Code, RequestID: r.RequestID}
+	out := &APIError{StatusCode: r.StatusCode, Code: value.Code, RequestID: r.RequestID}
+	// The message is read only to classify this one refusal; it is not kept.
+	if value.Code == WalletFeeErrorValidation && walletFeeRequoteMessage.MatchString(value.Message) {
+		out.Reason = APIErrorReasonFeeRequoteRequired
+	}
+	if value.Code == WalletFeeErrorBulkInsufficientFunds {
+		out.Details = safeDetails(value.Details, walletBulkInsufficientFundsDetailFields)
+	}
+	return out
+}
+
+var safeDetailValue = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
+
+// safeDetails keeps the listed keys of details whose values are short
+// identifiers or digit strings; nil when none.
+func safeDetails(raw json.RawMessage, keys []string) map[string]string {
+	var details map[string]any
+	if len(raw) == 0 || json.Unmarshal(raw, &details) != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, key := range keys {
+		if text, ok := details[key].(string); ok && safeDetailValue.MatchString(text) {
+			out[key] = text
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (c *Client) accessToken(ctx context.Context) (string, error) {

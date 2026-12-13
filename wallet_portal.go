@@ -233,8 +233,8 @@ func (p *WalletPortalClient) QuoteW2W(ctx context.Context, request map[string]an
 	return p.data(ctx, "quoteW2W", nil, nil, orEmpty(request), "")
 }
 
-// InitiateW2W starts a transfer (the quote fields plus scheduleVersionId,
-// locale). The key is required.
+// InitiateW2W starts a transfer (the quote fields plus feeQuoteToken from the
+// quote, scheduleVersionId, locale). The key is required.
 func (p *WalletPortalClient) InitiateW2W(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	return p.data(ctx, "initiateW2W", nil, nil, orEmpty(request), idempotencyKey)
 }

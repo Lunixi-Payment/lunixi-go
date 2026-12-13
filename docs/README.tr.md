@@ -200,6 +200,36 @@ done, err := client.Wallet.Transfers.CompleteW2W(ctx, operationID, map[string]an
 
 İstekler ve filtreler, göndermeden önce `WalletRoutes()` ile (diğer Lunixi SDK'larıyla aynı rota tablosu) denetlenen map'lerdir: bilinmeyen alan, eksik zorunlu alan, küçük birim rakam metni (`"12550"`) olmayan tutar, `ImportEmployees` / `OffboardEmployees` / toplu ödeme `items` içinde hatalı satır ya da anahtar isteyen bir rotada eksik `Idempotency-Key` `ErrConfiguration` döndürür. Cüzdan anahtarları 1–128 yazdırılabilir ASCII karakterdir. `Topups.StartCard` sipariş bilgisi alanlarıyla `buyer` ve `billingAddress` ister (`shippingAddress` isteğe bağlı). `Complete…` çağrıları `operationId` değerini gövdeye kendileri ekler. `QR.Image`, SVG veya PNG'yi `Response.Bytes` içinde döndürür. Listeler `CursorPage` döndürür; `Iterate` imleci izler.
 
+### Ücret kuralları
+
+Ücret kuralları: teklifi müşteriyle alın (`endUserId`; kural bunlara bakıyorsa `rail` / `recipientType` / `merchantEndUserId`) ve ücreti nedeniyle gösterin: `appliedRuleName` (kurala panelde verdiğiniz ad, müşteriye dönük metin), `resultKind` ve kalan ücretsiz hak (`allowance`: `unit`, `period`, `limit`, `remaining`). İşlemi başlatırken teklifteki `feeQuoteToken` değerini geri gönderin: müşteri onaylamadan önce ücret değiştiyse (kural ya da tarife değişti, hak kullanıldı ya da belge 10 dakikadan eski) gateway başlatmayı reddeder (400 `WALLET_VALIDATION` "… re-quote required"; değiştirilmiş belgede `WALLET_INTEGRITY_INVALID`) ve para hareket etmez. Yeniden teklif alın, yeni ücreti gösterin ve müşteriden yeni anahtarla yeniden onay isteyin; sessizce yeniden denemeyin. İşlemler `initiationChannel`, `feeRuleName` ve `feeResultKind` taşır. `APIError` gateway mesajını yine taşımaz: SDK mesajı yalnız bu reddi sınıflamak için okur (`Reason` = `fee_requote_required`); `IsWalletFeeRequoteError(err)` iki kodu da tanır. 422 `WALLET_BULK_INSUFFICIENT_FUNDS` tutarları `APIError.Details` içindedir.
+
+Kart harcaması teklifi (`operationType` `CARD_AUTH`): gerçek bir kart harcamasında alınacak ücreti görmek için isteğe bağlı `merchantCode` (işyeri kodu, 4 rakam), `spendRegion` (`DOMESTIC`, `INTERNATIONAL`) ve `cardEntryMode` (`CONTACTLESS`, `CHIP`, `ECOMMERCE`, `OTHER`) alanlarını gönderin. Göndermediğiniz alan harcamada bilgi gelmemiş sayılır: o alana bakan ücret kuralı uygulanmaz. Başka bir `operationType` ile gateway bu alanları reddeder (400 `WALLET_VALIDATION`). Değerler: `WalletFeeSpendRegion…` (`WalletFeeSpendRegions()`), `WalletFeeCardEntryMode…` (`WalletFeeCardEntryModes()`).
+
+Kartla yükleme teklifi (`operationType` `TOPUP_CARD`): karttan yükleme tutarı çekilir, ücret ve vergisi cüzdana geçen tutardan düşer. Ücret + vergi tutardan küçük değilse teklif `amountTooLow: true` taşır ve bu tutarla yükleme, kart çekilmeden reddedilir (422 `WALLET_TOPUP_AMOUNT_TOO_LOW`, `WalletFeeErrorTopupAmountTooLow`): müşteriden daha yüksek bir tutar isteyin. Diğer hareketlerde `amountTooLow` her zaman `false` olur; alanı henüz göndermeyen gateway için `false` sayın.
+
+```go
+quote, err := client.Wallet.Fees.Quote(ctx, map[string]any{
+    "programId": programID, "operationType": lunixi.WalletFeeOperationTypeW2IBANWithdraw,
+    "currency": "TRY", "amount": "50000", "endUserId": endUserID, "rail": lunixi.WalletFeeRailFast,
+})
+// show feeAmount + taxTotal, appliedRuleName, allowance; keep feeQuoteToken
+request["feeQuoteToken"] = feeQuoteToken
+_, err = client.Wallet.Transfers.InitiateW2Iban(ctx, request, initKey)
+if lunixi.IsWalletFeeRequoteError(err) {
+    // the fee changed: quote again, show the new fee, ask again (new key)
+}
+
+// what a card spend would cost (card spending only)
+cardQuote, err := client.Wallet.Fees.Quote(ctx, map[string]any{
+    "programId": programID, "operationType": lunixi.WalletFeeOperationTypeCardAuth,
+    "currency": "TRY", "amount": "50000", "endUserId": endUserID,
+    "merchantCode": "5411", "spendRegion": lunixi.WalletFeeSpendRegionInternational,
+    "cardEntryMode": lunixi.WalletFeeCardEntryModeContactless,
+})
+```
+
+
 ## Banka hesapları, transferler ve döviz
 
 `client.BankConnect` bağlı banka hesaplarınızı okur: `ListBanks`, `ListConnections` / `GetConnection`, `ListAccounts` / `GetAccount`, `ListBalances`, `ListTransactions` / `GetTransaction` (her liste `Iterate…` biçimiyle) ve `RequestSync`. Banka bağlama yalnız Lunixi panelinden yapılır. Filtreler göndermeden önce `BankConnectFilters()` ile denetlenir: yalnız bilinen filtreler, kümelerinden değerler, 1–100 arası `limit`, en fazla 100 hesap kimliği, `minAmountMinor` ≤ `maxAmountMinor` koşuluyla küçük birim metin tutarlar, yalnız `bookedFrom` ile birlikte `bookedTo` ve ikisi arasında en fazla 92 gün.

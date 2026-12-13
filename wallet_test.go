@@ -2,6 +2,7 @@ package lunixi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -226,5 +227,153 @@ func TestWalletRawDoAcceptsShortKeys(t *testing.T) {
 	}
 	if sent := requests(); len(sent) != 1 || sent[0].Key != "k1" {
 		t.Fatalf("requests %+v", sent)
+	}
+}
+
+func TestWalletFeeQuoteAndInitiateCarryTheFeeRuleFields(t *testing.T) {
+	client, requests := newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 200, `{"success":true,"data":{"feeAmount":"250","resultKind":"ALLOWANCE","appliedRuleName":"First 3 free","feeQuoteToken":"signed.quote","allowance":{"unit":"COUNT","period":"MONTH","limit":"3","remaining":"2","partial":false}}}`)
+	})
+	ctx := context.Background()
+	if _, err := client.Wallet.Fees.Quote(ctx, map[string]any{
+		"programId": "prg-1", "operationType": WalletFeeOperationTypeW2IBANWithdraw, "currency": "TRY", "amount": "50000",
+		"endUserId": "eu-1", "rail": WalletFeeRailFast, "recipientType": WalletFeeRecipientTypePersonal, "merchantEndUserId": "biz-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	iban := map[string]any{"endUserId": "eu-1", "sourceWalletAccountId": "acc-1", "beneficiaryName": "Ada", "iban": "TR330006100519786457841326", "amount": "50000", "currency": "TRY", "feeQuoteToken": "signed.quote"}
+	if _, err := client.Wallet.Transfers.InitiateW2Iban(ctx, iban, testWalletKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Wallet.Withdrawals.Initiate(ctx, iban, testWalletKey); err != nil {
+		t.Fatal(err)
+	}
+	sent := requests()
+	if want := `{"programId":"prg-1","operationType":"W2IBAN_WITHDRAW","currency":"TRY","amount":"50000","endUserId":"eu-1","rail":"FAST","recipientType":"PERSONAL","merchantEndUserId":"biz-1"}`; string(sent[0].Body) != want {
+		t.Fatalf("quote body %s", sent[0].Body)
+	}
+	for _, request := range sent[1:] {
+		if !strings.Contains(string(request.Body), `"feeQuoteToken":"signed.quote"`) {
+			t.Fatalf("initiate body %s", request.Body)
+		}
+	}
+}
+
+func TestWalletCardSpendingFeeQuoteCarriesTheCardFields(t *testing.T) {
+	client, requests := newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 200, `{"success":true,"data":{"feeAmount":"150","taxTotal":"0","totalCharge":"150"}}`)
+	})
+	if _, err := client.Wallet.Fees.Quote(context.Background(), map[string]any{
+		"programId": "prg-1", "operationType": WalletFeeOperationTypeCardAuth, "currency": "TRY", "amount": "50000",
+		"merchantCode": "5411", "spendRegion": WalletFeeSpendRegionInternational, "cardEntryMode": WalletFeeCardEntryModeContactless,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := string(requests()[0].Body)
+	for _, field := range []string{`"operationType":"CARD_AUTH"`, `"merchantCode":"5411"`, `"spendRegion":"INTERNATIONAL"`, `"cardEntryMode":"CONTACTLESS"`} {
+		if !strings.Contains(body, field) {
+			t.Fatalf("quote body %s lacks %s", body, field)
+		}
+	}
+	if got := WalletFeeSpendRegions(); !slices.Equal(got, []string{"DOMESTIC", "INTERNATIONAL"}) {
+		t.Fatalf("spend regions %v", got)
+	}
+	if got := WalletFeeCardEntryModes(); !slices.Equal(got, []string{"CONTACTLESS", "CHIP", "ECOMMERCE", "OTHER"}) {
+		t.Fatalf("card entry modes %v", got)
+	}
+}
+
+func TestWalletCardTopupQuoteFlagsAnAmountTheFeeWouldConsume(t *testing.T) {
+	client, _ := newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 200, `{"success":true,"data":{"feeAmount":"500","taxTotal":"0","totalCharge":"500","amountTooLow":true}}`)
+	})
+	data, err := client.Wallet.Fees.Quote(context.Background(), map[string]any{
+		"programId": "prg-1", "operationType": WalletFeeOperationTypeTopupCard, "currency": "TRY", "amount": "300",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"amountTooLow":true`) {
+		t.Fatalf("quote %s", data)
+	}
+}
+
+func TestWalletFeeValuesFollowTheGateway(t *testing.T) {
+	if got := WalletFeeOperationTypes(); len(got) != 15 || !slices.Contains(got, "CARD_AUTH") || !slices.Contains(got, "CASHOUT_ATM") || !slices.Contains(got, "CRYPTO_TRANSFER") || !slices.Contains(got, "BULK_PAYOUT_IBAN") {
+		t.Fatalf("fee operation types %v", got)
+	}
+	if !slices.Contains(WalletOperationTypes(), WalletOperationTypeFeeGoodwillCredit) {
+		t.Fatal("FEE_GOODWILL_CREDIT missing")
+	}
+	if got := WalletFeeResultKinds(); !slices.Equal(got, []string{"NO_TARIFF", "TARIFF", "OWN_FEE", "DISCOUNT", "FREE", "ALLOWANCE"}) {
+		t.Fatalf("result kinds %v", got)
+	}
+	if got := WalletFeeReasons(); !slices.Equal(got, []string{"NO_FEE", "TARIFF", "OWN_FEE", "DISCOUNT", "FREE", "ALLOWANCE"}) {
+		t.Fatalf("fee reasons %v", got)
+	}
+	if len(WalletInitiationChannels()) != 14 {
+		t.Fatal("initiation channels")
+	}
+}
+
+func TestWalletFeeRequoteIsRecognised(t *testing.T) {
+	for _, message := range []string{
+		"quote expired: fee changed since quote — re-quote required",
+		"quote expired: fee quote is no longer valid — re-quote required",
+		"quote expired: fee schedule version changed since quote — re-quote required",
+	} {
+		if !IsWalletFeeRequoteRequired(WalletFeeErrorValidation, message) {
+			t.Fatalf("not recognised: %s", message)
+		}
+	}
+	if !IsWalletFeeRequoteRequired(WalletFeeErrorQuoteInvalid, "") {
+		t.Fatal("altered token not recognised")
+	}
+	if IsWalletFeeRequoteRequired(WalletFeeErrorValidation, "amount must be positive") || IsWalletFeeRequoteRequired("WALLET_LIMIT_EXCEEDED", "quote expired: re-quote required") {
+		t.Fatal("false positive")
+	}
+}
+
+func TestWalletFeeRequoteAndBulkShortfallAreReadFromTheAnswer(t *testing.T) {
+	client, _ := newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 400, `{"success":false,"code":"WALLET_VALIDATION","message":"quote expired: fee changed since quote — re-quote required"}`)
+	})
+	_, err := client.Wallet.Transfers.InitiateW2Iban(context.Background(), map[string]any{"endUserId": "eu-1", "sourceWalletAccountId": "acc-1", "beneficiaryName": "Ada", "iban": "TR330006100519786457841326", "amount": "50000", "currency": "TRY", "feeQuoteToken": "signed.quote"}, testWalletKey)
+	if !IsWalletFeeRequoteError(err) {
+		t.Fatalf("requote not recognised: %v", err)
+	}
+	if strings.Contains(err.Error(), "quote expired") {
+		t.Fatal("the gateway message must not be kept")
+	}
+
+	client, _ = newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 400, `{"success":false,"code":"WALLET_VALIDATION","message":"amount must be positive"}`)
+	})
+	_, err = client.Wallet.Transfers.InitiateW2Iban(context.Background(), map[string]any{"endUserId": "eu-1", "sourceWalletAccountId": "acc-1", "beneficiaryName": "Ada", "iban": "TR330006100519786457841326", "amount": "50000", "currency": "TRY"}, testWalletKey)
+	if IsWalletFeeRequoteError(err) {
+		t.Fatal("false positive")
+	}
+
+	client, _ = newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 422, `{"success":false,"code":"WALLET_BULK_INSUFFICIENT_FUNDS","message":"short","details":{"requiredMinor":"150310","availableMinor":"150000","shortfallMinor":"310","amountMinor":"150000","feeTotalMinor":"300","taxTotalMinor":"10","currency":"TRY","note":"x"}}`)
+	})
+	_, err = client.Wallet.BulkPayouts.Approve(context.Background(), "batch-1", true, "")
+	var api *APIError
+	if !errors.As(err, &api) || api.Details["shortfallMinor"] != "310" || api.Details["currency"] != "TRY" || len(api.Details) != 7 {
+		t.Fatalf("details %+v", api)
+	}
+}
+
+func TestWalletCardFeeStatusAndFeeRefundPurpose(t *testing.T) {
+	if !slices.Equal(WalletCardFeeStatuses(), []string{"NONE", "RESERVED", "CHARGED", "RETURNED"}) {
+		t.Fatal("card fee statuses")
+	}
+	if movement, ok := WalletFeeRefundMovement("FEE_REFUND:CASHOUT_ATM"); !ok || movement != "CASHOUT_ATM" {
+		t.Fatal("refund movement")
+	}
+	for _, purpose := range []string{"", "ORDER", "FEE_REFUND:", "FEE_REFUND:x y"} {
+		if _, ok := WalletFeeRefundMovement(purpose); ok {
+			t.Fatalf("not a refund: %q", purpose)
+		}
 	}
 }

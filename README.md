@@ -279,6 +279,36 @@ done, err := client.Wallet.Transfers.CompleteW2W(ctx, operationID, map[string]an
 
 Requests and filters are maps checked against `WalletRoutes()` (the same route table as the other Lunixi SDKs) before sending: an unknown field, a missing required field, an amount that is not minor-unit digit text (`"12550"`), a bad row in `ImportEmployees` / `OffboardEmployees` / bulk payout `items`, or a missing `Idempotency-Key` on a route that requires it returns `ErrConfiguration`. Wallet keys are 1–128 printable ASCII characters. `Topups.StartCard` requires `buyer` and `billingAddress` with the order details fields (`shippingAddress` optional). `Complete…` calls put `operationId` into the body themselves. `QR.Image` returns the SVG or PNG in `Response.Bytes`. Lists return `CursorPage`; `Iterate` follows the cursor.
 
+### Fee rules
+
+Fee rules: quote with the customer (`endUserId`, and `rail` / `recipientType` / `merchantEndUserId` when the rule depends on them) and show the fee with its reason: `appliedRuleName` (the name you gave the rule in the panel, customer-facing), `resultKind` and the remaining free allowance (`allowance`: `unit`, `period`, `limit`, `remaining`). Send the quote's `feeQuoteToken` back when starting the operation: if the fee changed before the customer confirmed (a rule or schedule changed, the allowance was used, or the token is older than 10 minutes), the gateway refuses the start (400 `WALLET_VALIDATION` "… re-quote required", or `WALLET_INTEGRITY_INVALID` for an altered token) and no money moves. Quote again, show the new fee and ask the customer to confirm again with a new key; never retry silently. Operations carry `initiationChannel`, `feeRuleName` and `feeResultKind`. `APIError` still carries no gateway message: the SDK reads it only to set `Reason` to `fee_requote_required` for this refusal, and `IsWalletFeeRequoteError(err)` checks both codes. A 422 `WALLET_BULK_INSUFFICIENT_FUNDS` keeps its amounts in `APIError.Details`.
+
+Card spending quote (`operationType` `CARD_AUTH`): send the optional `merchantCode` (the merchant's 4-digit category code), `spendRegion` (`DOMESTIC`, `INTERNATIONAL`) and `cardEntryMode` (`CONTACTLESS`, `CHIP`, `ECOMMERCE`, `OTHER`) to get the fee a real card spend would be charged. A field you leave out counts as not provided with the spend: a fee rule that looks at it does not apply. With any other `operationType` the gateway refuses these fields (400 `WALLET_VALIDATION`). Values: `WalletFeeSpendRegion…` (`WalletFeeSpendRegions()`), `WalletFeeCardEntryMode…` (`WalletFeeCardEntryModes()`).
+
+Card top-up quote (`operationType` `TOPUP_CARD`): the card is charged the amount, and the fee and its tax come out of the money added to the wallet. When fee + tax is not less than the amount the quote carries `amountTooLow: true`, and starting that top-up is refused before the card is charged (422 `WALLET_TOPUP_AMOUNT_TOO_LOW`, `WalletFeeErrorTopupAmountTooLow`): ask the customer for a higher amount. `amountTooLow` is `false` for every other movement; a gateway that does not send it yet means `false`.
+
+```go
+quote, err := client.Wallet.Fees.Quote(ctx, map[string]any{
+    "programId": programID, "operationType": lunixi.WalletFeeOperationTypeW2IBANWithdraw,
+    "currency": "TRY", "amount": "50000", "endUserId": endUserID, "rail": lunixi.WalletFeeRailFast,
+})
+// show feeAmount + taxTotal, appliedRuleName, allowance; keep feeQuoteToken
+request["feeQuoteToken"] = feeQuoteToken
+_, err = client.Wallet.Transfers.InitiateW2Iban(ctx, request, initKey)
+if lunixi.IsWalletFeeRequoteError(err) {
+    // the fee changed: quote again, show the new fee, ask again (new key)
+}
+
+// what a card spend would cost (card spending only)
+cardQuote, err := client.Wallet.Fees.Quote(ctx, map[string]any{
+    "programId": programID, "operationType": lunixi.WalletFeeOperationTypeCardAuth,
+    "currency": "TRY", "amount": "50000", "endUserId": endUserID,
+    "merchantCode": "5411", "spendRegion": lunixi.WalletFeeSpendRegionInternational,
+    "cardEntryMode": lunixi.WalletFeeCardEntryModeContactless,
+})
+```
+
+
 ### Wallet customer session and portal
 
 An end user created with `customerContact: {email}` (with `externalCustomerId` and `accountType` PERSONAL) can be signed in by your server without a wallet password on first activation; the code goes to the pinned contact over the channel the platform picks.

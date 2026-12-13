@@ -244,7 +244,22 @@ func (c *WalletCorporate) OffboardEmployees(ctx context.Context, corporateAccoun
 type WalletFees struct{ wallet *WalletClient }
 
 // Quote returns the fee, tax and total charge an operation would cost
-// (programId, operationType, currency, amount, optional at).
+// (programId, operationType — WalletFeeOperationType…, currency, amount;
+// optional at, endUserId, rail, recipientType, merchantEndUserId), and why:
+// appliedRuleKey, appliedRuleName, resultKind (WalletFeeResultKind…),
+// tariffFee, clamp and the customer's remaining free allowance (allowance).
+// With endUserId the answer carries a signed feeQuoteToken to send back when
+// starting the operation.
+//
+// Card spending (operationType CARD_AUTH): the optional merchantCode (4
+// digits), spendRegion (WalletFeeSpendRegion…) and cardEntryMode
+// (WalletFeeCardEntryMode…) give the fee a real card spend would be charged; a
+// field left out counts as not provided with the spend. With another
+// operationType the gateway refuses them (400 WALLET_VALIDATION).
+//
+// Card top-up (TOPUP_CARD): amountTooLow is true when fee + tax is not less
+// than the amount; starting that top-up is refused (422
+// WalletFeeErrorTopupAmountTooLow, the card is not charged).
 func (f *WalletFees) Quote(ctx context.Context, request map[string]any) (json.RawMessage, error) {
 	return f.wallet.data(ctx, "quoteFees", nil, nil, orEmpty(request), "")
 }
@@ -254,8 +269,11 @@ func (f *WalletFees) Quote(ctx context.Context, request map[string]any) (json.Ra
 // Money moves in two steps: Initiate… reserves the limit and returns
 // {operationId, integrityHash, nonce, otpRequired, …}; Complete… with the
 // same integrityHash and nonce (and otpCode when otpRequired) commits it.
-// Quote first to show the fee; pass its scheduleVersionId to Initiate… to
-// hold that fee. Complete… puts operationId into the body itself.
+// Quote first to show the fee; send its feeQuoteToken back to Initiate… to
+// hold that fee (scheduleVersionId keeps working). If the fee changed before
+// the customer confirmed, Initiate… is refused (IsWalletFeeRequoteRequired):
+// quote again, show the new fee and ask again. Complete… puts operationId into
+// the body itself.
 type WalletTransfers struct{ wallet *WalletClient }
 
 // QuoteW2W quotes a wallet-to-wallet transfer.
