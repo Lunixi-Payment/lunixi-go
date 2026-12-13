@@ -19,7 +19,7 @@ const (
 
 // identityAnalyzeFields are the body fields of analyze and analyzeSync; the
 // nested objects are forwarded as given.
-var identityAnalyzeFields = []string{"subjectType", "subjectId", "productContext", "integrationMode", "customer", "device", "session", "source", "account", "metadata", "paymentId", "requestNonce"}
+var identityAnalyzeFields = []string{"subjectType", "subjectId", "productContext", "integrationMode", "customer", "device", "session", "source", "account", "metadata", "paymentId", "requestNonce", "telemetry"}
 
 // IdentityRequestNonceMaxLength is the longest requestNonce of Analyze and
 // AnalyzeSync the gateway accepts.

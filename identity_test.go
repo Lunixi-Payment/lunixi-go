@@ -65,13 +65,18 @@ func TestIdentityAnalyzeRequestNonce(t *testing.T) {
 	if _, err := client.Identity.Analyze(ctx, request); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Identity.AnalyzeSync(ctx, map[string]any{"paymentId": "pay_1", "requestNonce": "nonce-fixture-1"}); err != nil {
+	explicit := map[string]any{
+		"paymentId": "pay_1", "requestNonce": "nonce-fixture-1",
+		"telemetry": map[string]any{"agentSignals": map[string]any{"schemaVersion": 1}},
+	}
+	if _, err := client.Identity.AnalyzeSync(ctx, explicit); err != nil {
 		t.Fatal(err)
 	}
 	if _, present := request["requestNonce"]; present {
 		t.Fatal("the caller's map was changed")
 	}
 	nonces := make([]string, 0, 3)
+	forwardedTelemetry := false
 	for _, sent := range requests() {
 		var body map[string]any
 		if err := json.Unmarshal(sent.Body, &body); err != nil {
@@ -79,6 +84,12 @@ func TestIdentityAnalyzeRequestNonce(t *testing.T) {
 		}
 		nonce, _ := body["requestNonce"].(string)
 		nonces = append(nonces, nonce)
+		if telemetry, ok := body["telemetry"].(map[string]any); ok && telemetry["agentSignals"] != nil {
+			forwardedTelemetry = true
+		}
+	}
+	if !forwardedTelemetry {
+		t.Fatal("telemetry was not forwarded")
 	}
 	hex32 := func(text string) bool {
 		return len(text) == 32 && strings.Trim(text, "0123456789abcdef") == ""

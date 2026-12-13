@@ -7,4 +7,4 @@
 package lunixi
 
 // Version is the SDK semantic version.
-const Version = "2.7.0"
+const Version = "2.8.0"
