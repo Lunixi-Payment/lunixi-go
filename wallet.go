@@ -336,7 +336,8 @@ func (w *WalletWithdrawals) Get(ctx context.Context, operationID string) (json.R
 type WalletOperations struct{ wallet *WalletClient }
 
 // List lists operations. Filters: endUserId, walletAccountId, status,
-// operationType, destinationWalletAccountId, limit, cursor.
+// operationType, destinationWalletAccountId, participantWalletAccountId (source OR
+// destination account, one cursor), limit, cursor.
 func (o *WalletOperations) List(ctx context.Context, filters map[string]any) (*CursorPage, error) {
 	return o.wallet.page(ctx, "listOperations", nil, orEmpty(filters))
 }

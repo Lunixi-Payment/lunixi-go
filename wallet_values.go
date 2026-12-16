@@ -410,7 +410,7 @@ var walletRoutes = map[string]Route{
 	"getWithdrawal":          {Method: "GET", Path: "/api/v1/wallet/withdrawals/:operationId"},
 
 	// Operations
-	"listOperations":      {Method: "GET", Path: "/api/v1/wallet/operations", Query: []string{"endUserId", "walletAccountId", "status", "operationType", "destinationWalletAccountId", "limit", "cursor"}},
+	"listOperations":      {Method: "GET", Path: "/api/v1/wallet/operations", Query: []string{"endUserId", "walletAccountId", "status", "operationType", "destinationWalletAccountId", "participantWalletAccountId", "limit", "cursor"}},
 	"getOperation":        {Method: "GET", Path: "/api/v1/wallet/operations/:operationId"},
 	"getOperationReceipt": {Method: "GET", Path: "/api/v1/wallet/operations/:operationId/receipt"},
 
