@@ -421,14 +421,14 @@ var walletRoutes = map[string]Route{
 	"agentTopup":     {Method: "POST", Path: "/api/v1/wallet/agent-topups", IdempotencyKey: true, Required: []string{"agentId", "creditWalletAccountId", "amount", "currency"}},
 
 	// Payments to the merchant (payment request, payment code)
-	"requestPayment":        {Method: "POST", Path: "/api/v1/wallet/payments/buy", IdempotencyKey: true, Required: []string{"amount", "currency", "paymentPurpose"}, Optional: []string{"buyerWalletNo", "buyerPhone", "orderRef", "cashierRef", "otpDestination", "otpChannel", "locale"}},
+	"requestPayment":        {Method: "POST", Path: "/api/v1/wallet/payments/buy", IdempotencyKey: true, Required: []string{"amount", "currency", "paymentPurpose", "basketItems"}, Optional: []string{"buyerWalletNo", "buyerPhone", "orderRef", "cashierRef", "otpDestination", "otpChannel", "locale", "orderDescription"}},
 	"approvePayment":        {Method: "POST", Path: "/api/v1/wallet/payments/:operationId/approve", IdempotencyKey: true, Required: []string{"buyerEndUserId", "integrityHash", "nonce"}, Optional: []string{"otpCode", "trustedActionToken"}},
-	"collectByCode":         {Method: "POST", Path: "/api/v1/wallet/collect", IdempotencyKey: true, Required: []string{"code", "amount", "currency"}, Optional: []string{"orderRef", "paymentPurpose", "locale"}},
+	"collectByCode":         {Method: "POST", Path: "/api/v1/wallet/collect", IdempotencyKey: true, Required: []string{"code", "amount", "currency", "basketItems"}, Optional: []string{"orderRef", "paymentPurpose", "locale", "orderDescription"}},
 	"getPayment":            {Method: "GET", Path: "/api/v1/wallet/payments/:operationId"},
 	"getBusinessCommission": {Method: "GET", Path: "/api/v1/wallet/business-accounts/:businessAccountId/commission"},
 
 	// QR codes
-	"createQr":   {Method: "POST", Path: "/api/v1/wallet/qr", IdempotencyKey: true, Required: []string{"qrType", "currency"}, Optional: []string{"targetEndUserId", "targetExternalCustomerId", "programId", "amount", "expiresInSeconds", "metadata"}},
+	"createQr":   {Method: "POST", Path: "/api/v1/wallet/qr", IdempotencyKey: true, Required: []string{"qrType", "currency"}, Optional: []string{"targetEndUserId", "targetExternalCustomerId", "programId", "amount", "expiresInSeconds", "metadata", "basketItems", "orderDescription"}},
 	"listQr":     {Method: "GET", Path: "/api/v1/wallet/qr", Query: []string{"programId", "qrType", "status", "targetEndUserId", "limit", "cursor"}},
 	"getQr":      {Method: "GET", Path: "/api/v1/wallet/qr/:qrId"},
 	"getQrImage": {Method: "GET", Path: "/api/v1/wallet/qr/:qrId/image", Query: []string{"format", "scale"}, Binary: true},

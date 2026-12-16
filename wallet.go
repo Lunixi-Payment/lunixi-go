@@ -397,7 +397,11 @@ func (t *WalletTopups) Agent(ctx context.Context, request map[string]any, idempo
 type WalletPayments struct{ wallet *WalletClient }
 
 // Request asks the buyer (by wallet number or phone) to pay; approve it with
-// Approve. The key is required.
+// Approve. basketItems is required: what the buyer pays for, line by line
+// (1–200 items, WalletBasketItemRequired / WalletBasketItemOptional); price is
+// the line total in minor units and the prices add up to amount.
+// orderDescription (at most 140 characters) is the order title the buyer
+// sees. The key is required.
 func (p *WalletPayments) Request(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	return p.wallet.data(ctx, "requestPayment", nil, nil, orEmpty(request), idempotencyKey)
 }
@@ -409,12 +413,14 @@ func (p *WalletPayments) Approve(ctx context.Context, operationID string, reques
 }
 
 // Collect collects with the payment code the buyer shows (code, amount,
-// currency, optional orderRef, paymentPurpose, locale). The key is required.
+// currency, basketItems, optional orderRef, paymentPurpose, locale,
+// orderDescription). The key is required.
 func (p *WalletPayments) Collect(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	return p.wallet.data(ctx, "collectByCode", nil, nil, orEmpty(request), idempotencyKey)
 }
 
-// Get reads a payment: {operation, history}.
+// Get reads a payment: {operation, history}; operation carries the basket
+// (basketItems with lineNo, orderDescription, basketItemCount, basketDigest).
 func (p *WalletPayments) Get(ctx context.Context, operationID string) (json.RawMessage, error) {
 	return p.wallet.data(ctx, "getPayment", map[string]string{"operationId": operationID}, nil, nil, "")
 }
@@ -429,8 +435,9 @@ type WalletQR struct{ wallet *WalletClient }
 
 // Create creates a QR code (qrType, currency, optional targetEndUserId,
 // targetExternalCustomerId, programId, amount, expiresInSeconds, metadata).
-// Static codes carry no amount; dynamic ones require it. The key is
-// required.
+// Static codes carry no amount; dynamic ones require it. A MERCHANT_DYNAMIC
+// code requires basketItems (and takes orderDescription); the other types
+// refuse a basket. The key is required.
 func (q *WalletQR) Create(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	return q.wallet.data(ctx, "createQr", nil, nil, orEmpty(request), idempotencyKey)
 }
@@ -660,6 +667,11 @@ func walletBody(name string, route Route, body map[string]any) (orderedObject, e
 	}
 	if _, ok := plain["customerContact"]; ok {
 		if plain["customerContact"], err = walletCustomerContact(name, plain); err != nil {
+			return nil, err
+		}
+	}
+	if slices.Contains(route.Fields(), "basketItems") {
+		if err = walletBasket(name, plain); err != nil {
 			return nil, err
 		}
 	}

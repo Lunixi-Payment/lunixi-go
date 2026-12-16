@@ -279,6 +279,23 @@ done, err := client.Wallet.Transfers.CompleteW2W(ctx, operationID, map[string]an
 
 Requests and filters are maps checked against `WalletRoutes()` (the same route table as the other Lunixi SDKs) before sending: an unknown field, a missing required field, an amount that is not minor-unit digit text (`"12550"`), a bad row in `ImportEmployees` / `OffboardEmployees` / bulk payout `items`, or a missing `Idempotency-Key` on a route that requires it returns `ErrConfiguration`. Wallet keys are 1–128 printable ASCII characters. `Topups.StartCard` requires `buyer` and `billingAddress` with the order details fields (`shippingAddress` optional). `Complete…` calls put `operationId` into the body themselves. `QR.Image` returns the SVG or PNG in `Response.Bytes`. Lists return `CursorPage`; `Iterate` follows the cursor.
 
+### Basket
+
+`Payments.Request` and `Payments.Collect` require `basketItems`: what the buyer pays for, line by line. `QR.Create` requires it on a `MERCHANT_DYNAMIC` QR (kept with the QR and copied to the payment) and refuses it on the other QR types. An item is an object with the card basket item fields (`WalletBasketItemRequired()`: `id`, `name`, `price`, `category1`, `itemType`) and the optional ones (`WalletBasketItemOptional()`: `category2`, `productCategory`, `quantity`, `unit` (`WalletBasketUnit*`), `unitPrice`, `discountAmount`, `vatRate`, `vatAmount`, `sku`, `barcode`, `description`, `imageUrl`, `productUrl`). `price` is the line total in minor units, and the prices add up to `amount`; shipping is an item too. With `unitPrice`, `price` = `unitPrice` × `quantity` − `discountAmount`. At most 200 items. `orderDescription` (at most 140 characters) is the order title the buyer sees.
+
+```go
+_, err := client.Wallet.Payments.Request(ctx, map[string]any{
+	"buyerWalletNo": buyerWalletNo, "amount": "9900", "currency": "TRY", "paymentPurpose": "ORDER",
+	"orderRef": orderRef, "orderDescription": "2 items — Coffee, Shipping",
+	"basketItems": []map[string]any{
+		{"id": "COFFEE-250", "name": "Filter Coffee 250 g", "price": "8900", "category1": "Food", "itemType": "PHYSICAL", "quantity": "2", "unitPrice": "4450"},
+		{"id": "SHIPPING", "name": "Shipping", "price": "1000", "category1": "Shipping", "itemType": "VIRTUAL", "unit": lunixi.WalletBasketUnitService},
+	},
+}, "wallet-pay-"+orderRef)
+```
+
+The client checks the fields, formats and total before sending (`ErrConfiguration`). The gateway answers a basket error with 400 and books nothing (`WalletBasketErrorRequired`, `…Invalid`, `…TotalMismatch`, `…TooLarge`). `Payments.Get` and `Operations.Get` return the basket on `operation`: `basketItems` (each with `lineNo`), `orderDescription`, `basketItemCount`, `basketDigest` (all null without a basket); lists carry `orderDescription` and `basketItemCount`. The `wallet.payment.*` webhooks carry the basket; above 32 KB only the summary with `basketTruncated: true`.
+
 ### Fee rules
 
 Fee rules: quote with the customer (`endUserId`, and `rail` / `recipientType` / `merchantEndUserId` when the rule depends on them) and show the fee with its reason: `appliedRuleName` (the name you gave the rule in the panel, customer-facing), `resultKind` and the remaining free allowance (`allowance`: `unit`, `period`, `limit`, `remaining`). Send the quote's `feeQuoteToken` back when starting the operation: if the fee changed before the customer confirmed (a rule or schedule changed, the allowance was used, or the token is older than 10 minutes), the gateway refuses the start (400 `WALLET_VALIDATION` "… re-quote required", or `WALLET_INTEGRITY_INVALID` for an altered token) and no money moves. Quote again, show the new fee and ask the customer to confirm again with a new key; never retry silently. Operations carry `initiationChannel`, `feeRuleName` and `feeResultKind`. `APIError` still carries no gateway message: the SDK reads it only to set `Reason` to `fee_requote_required` for this refusal, and `IsWalletFeeRequoteError(err)` checks both codes. A 422 `WALLET_BULK_INSUFFICIENT_FUNDS` keeps its amounts in `APIError.Details`.

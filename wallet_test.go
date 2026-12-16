@@ -377,3 +377,90 @@ func TestWalletCardFeeStatusAndFeeRefundPurpose(t *testing.T) {
 		}
 	}
 }
+
+func walletTestBasket() []any {
+	return []any{
+		map[string]any{"id": "COFFEE-250", "name": "Coffee", "price": "3990", "category1": "Food", "itemType": "PHYSICAL", "quantity": "2", "unitPrice": "1995"},
+		map[string]any{"id": "SHIPPING", "name": "Shipping", "price": "1000", "category1": "Shipping", "itemType": "VIRTUAL", "unit": WalletBasketUnitService},
+	}
+}
+
+const walletTestBasketJSON = `[{"id":"COFFEE-250","name":"Coffee","price":"3990","category1":"Food","itemType":"PHYSICAL","quantity":"2","unitPrice":"1995"},{"id":"SHIPPING","name":"Shipping","price":"1000","category1":"Shipping","itemType":"VIRTUAL","unit":"SERVICE"}]`
+
+func TestWalletBasketIsSentWithPaymentsCollectionsAndMerchantDynamicQR(t *testing.T) {
+	client, requests := newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 200, `{"success":true,"data":{}}`)
+	})
+	ctx := context.Background()
+	if _, err := client.Wallet.Payments.Request(ctx, map[string]any{"amount": "4990", "currency": "TRY", "paymentPurpose": "ORDER", "buyerWalletNo": "5001234567", "orderDescription": "2 items", "basketItems": walletTestBasket()}, testWalletKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Wallet.Payments.Collect(ctx, map[string]any{"code": "123456789012", "amount": "4990", "currency": "TRY", "basketItems": walletTestBasket()}, testWalletKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Wallet.QR.Create(ctx, map[string]any{"qrType": WalletQRTypeMerchantDynamic, "currency": "TRY", "amount": "4990", "basketItems": walletTestBasket()}, testWalletKey); err != nil {
+		t.Fatal(err)
+	}
+	sent := requests()
+	if want := `{"amount":"4990","currency":"TRY","paymentPurpose":"ORDER","basketItems":` + walletTestBasketJSON + `,"buyerWalletNo":"5001234567","orderDescription":"2 items"}`; string(sent[0].Body) != want {
+		t.Fatalf("payment body %s", sent[0].Body)
+	}
+	if want := `{"code":"123456789012","amount":"4990","currency":"TRY","basketItems":` + walletTestBasketJSON + `}`; string(sent[1].Body) != want {
+		t.Fatalf("collect body %s", sent[1].Body)
+	}
+	if want := `{"qrType":"MERCHANT_DYNAMIC","currency":"TRY","amount":"4990","basketItems":` + walletTestBasketJSON + `}`; string(sent[2].Body) != want {
+		t.Fatalf("QR body %s", sent[2].Body)
+	}
+}
+
+func TestWalletBadBasketIsRefusedBeforeSending(t *testing.T) {
+	payment := func(change func(body map[string]any, item map[string]any)) func(*Client) error {
+		return func(c *Client) error {
+			basket := walletTestBasket()
+			body := map[string]any{"amount": "4990", "currency": "TRY", "paymentPurpose": "ORDER", "basketItems": basket}
+			change(body, basket[1].(map[string]any))
+			_, err := c.Wallet.Payments.Request(context.Background(), body, testWalletKey)
+			return err
+		}
+	}
+	cases := map[string]func(*Client) error{
+		"no basket":          payment(func(body, _ map[string]any) { delete(body, "basketItems") }),
+		"empty basket":       payment(func(body, _ map[string]any) { body["basketItems"] = []any{} }),
+		"too many items":     payment(func(body, item map[string]any) { body["basketItems"] = slices.Repeat([]any{item}, 201) }),
+		"total mismatch":     payment(func(body, _ map[string]any) { body["amount"] = "4991" }),
+		"insurance field":    payment(func(_, item map[string]any) { item["insuranceCategory"] = "TRAVEL" }),
+		"blank category1":    payment(func(_, item map[string]any) { item["category1"] = "" }),
+		"numeric price":      payment(func(_, item map[string]any) { item["price"] = 1000 }),
+		"unknown item type":  payment(func(_, item map[string]any) { item["itemType"] = "SERVICE" }),
+		"unknown unit":       payment(func(_, item map[string]any) { item["unit"] = "BOX" }),
+		"zero quantity":      payment(func(_, item map[string]any) { item["quantity"] = "0.000" }),
+		"quantity digits":    payment(func(_, item map[string]any) { item["quantity"] = "1.2345" }),
+		"VAT rate above 100": payment(func(_, item map[string]any) { item["vatRate"] = "100.5" }),
+		"decimal VAT amount": payment(func(_, item map[string]any) { item["vatAmount"] = "1.5" }),
+		"long description":   payment(func(body, _ map[string]any) { body["orderDescription"] = strings.Repeat("x", 141) }),
+		"merchant dynamic QR without a basket": func(c *Client) error {
+			_, err := c.Wallet.QR.Create(context.Background(), map[string]any{"qrType": WalletQRTypeMerchantDynamic, "currency": "TRY", "amount": "4990"}, testWalletKey)
+			return err
+		},
+		"basket on a person-to-person QR": func(c *Client) error {
+			_, err := c.Wallet.QR.Create(context.Background(), map[string]any{"qrType": WalletQRTypeP2PDynamic, "currency": "TRY", "amount": "4990", "basketItems": walletTestBasket()}, testWalletKey)
+			return err
+		},
+	}
+	for name, call := range cases {
+		client, requests := newProductClient(t, 0, nil)
+		expectLocalError(t, name, call(client), requests())
+	}
+}
+
+func TestWalletBasketValuesFollowTheGateway(t *testing.T) {
+	if !slices.Equal(WalletBasketUnits(), []string{"PIECE", "KG", "G", "L", "ML", "M", "HOUR", "DAY", "MONTH", "SERVICE"}) {
+		t.Fatal("basket units")
+	}
+	if !slices.Equal(WalletBasketItemRequired(), []string{"id", "name", "price", "category1", "itemType"}) {
+		t.Fatal("basket item fields")
+	}
+	if WalletBasketErrorTotalMismatch != "WALLET_BASKET_TOTAL_MISMATCH" || WalletBasketErrorRequired != "WALLET_BASKET_REQUIRED" {
+		t.Fatal("basket error codes")
+	}
+}
