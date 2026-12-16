@@ -425,7 +425,7 @@ var walletRoutes = map[string]Route{
 	"approvePayment":        {Method: "POST", Path: "/api/v1/wallet/payments/:operationId/approve", IdempotencyKey: true, Required: []string{"buyerEndUserId", "integrityHash", "nonce"}, Optional: []string{"otpCode", "trustedActionToken"}},
 	"collectByCode":         {Method: "POST", Path: "/api/v1/wallet/collect", IdempotencyKey: true, Required: []string{"code", "amount", "currency", "basketItems"}, Optional: []string{"orderRef", "paymentPurpose", "locale", "orderDescription"}},
 	"getPayment":            {Method: "GET", Path: "/api/v1/wallet/payments/:operationId"},
-	"refundPayment":         {Method: "POST", Path: "/api/v1/wallet/payments/:operationId/refund", IdempotencyKey: true, Optional: []string{"amount", "currency", "orderRef", "reason"}},
+	"refundPayment":         {Method: "POST", Path: "/api/v1/wallet/payments/:operationId/refund", IdempotencyKey: true, Optional: []string{"amount", "currency", "orderRef", "reason", "items"}},
 	"getBusinessCommission": {Method: "GET", Path: "/api/v1/wallet/business-accounts/:businessAccountId/commission"},
 
 	// QR codes

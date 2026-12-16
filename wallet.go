@@ -426,11 +426,13 @@ func (p *WalletPayments) Get(ctx context.Context, operationID string) (json.RawM
 	return p.wallet.data(ctx, "getPayment", map[string]string{"operationId": operationID}, nil, nil, "")
 }
 
-// Refund refunds a completed payment in full (optional checks: amount,
-// currency, orderRef; reason). The amount, the payer's fee and the commission
-// go back and the payment becomes REVERSED; a smaller amount is refused (422
-// WALLET_REFUND_PARTIAL_UNSUPPORTED). The key is required and is the refund's
-// identity: retry a timeout or 5xx with the same key.
+// Refund refunds a completed payment in full or in part (optional: amount,
+// items, reason; checks: currency, orderRef). Without amount and items the
+// remaining amount is refunded; items ({lineNo, amount?, quantity?}) names the
+// returned basket lines. The payer's fee, tax and the commission go back in
+// proportion; the payment becomes REVERSED with the last refund. The key is
+// required and is the refund's identity: retry a timeout or 5xx with the same
+// key; a new key is a new refund.
 func (p *WalletPayments) Refund(ctx context.Context, operationID string, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	return p.wallet.data(ctx, "refundPayment", map[string]string{"operationId": operationID}, nil, orEmpty(request), idempotencyKey)
 }
