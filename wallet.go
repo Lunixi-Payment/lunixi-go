@@ -37,21 +37,28 @@ import (
 // wallet:customer-session:create); Portal then calls the customer's own
 // portal routes with that session.
 type WalletClient struct {
-	client      *Client
-	tokens      *walletCustomerTokens
-	Programs    *WalletPrograms
-	EndUsers    *WalletEndUsers
-	Wallets     *WalletAccounts
-	Deposits    *WalletDeposits
-	Corporate   *WalletCorporate
-	Fees        *WalletFees
-	Transfers   *WalletTransfers
-	Withdrawals *WalletWithdrawals
-	Operations  *WalletOperations
-	Topups      *WalletTopups
-	Payments    *WalletPayments
-	QR          *WalletQR
-	BulkPayouts *WalletBulkPayouts
+	client       *Client
+	tokens       *walletCustomerTokens
+	Programs     *WalletPrograms
+	EndUsers     *WalletEndUsers
+	Wallets      *WalletAccounts
+	Deposits     *WalletDeposits
+	Corporate    *WalletCorporate
+	Fees         *WalletFees
+	Transfers    *WalletTransfers
+	Withdrawals  *WalletWithdrawals
+	Operations   *WalletOperations
+	Topups       *WalletTopups
+	Payments     *WalletPayments
+	QR           *WalletQR
+	BulkPayouts  *WalletBulkPayouts
+	Rewards      *WalletRewards
+	PromoCredits *WalletPromoCredits
+	Referrals    *WalletReferrals
+	Coupons      *WalletCoupons
+	Quests       *WalletQuests
+	Leaderboards *WalletLeaderboards
+	Campaigns    *WalletCampaigns
 	// CustomerSessions opens, refreshes and revokes merchant-vouched
 	// customer sessions.
 	CustomerSessions *WalletCustomerSessions
@@ -72,6 +79,13 @@ func newWalletClient(c *Client) *WalletClient {
 	w.Payments = &WalletPayments{wallet: w}
 	w.QR = &WalletQR{wallet: w}
 	w.BulkPayouts = &WalletBulkPayouts{wallet: w}
+	w.Rewards = &WalletRewards{wallet: w}
+	w.PromoCredits = &WalletPromoCredits{wallet: w}
+	w.Referrals = &WalletReferrals{wallet: w}
+	w.Coupons = &WalletCoupons{wallet: w}
+	w.Quests = &WalletQuests{wallet: w}
+	w.Leaderboards = &WalletLeaderboards{wallet: w}
+	w.Campaigns = &WalletCampaigns{wallet: w}
 	w.CustomerSessions = &WalletCustomerSessions{wallet: w}
 	// One refresher per client: the single-flight lock is per customer
 	// across every portal client this Client hands out.
@@ -392,6 +406,33 @@ func (t *WalletTopups) Agent(ctx context.Context, request map[string]any, idempo
 	return t.wallet.data(ctx, "agentTopup", nil, nil, orEmpty(request), idempotencyKey)
 }
 
+// StartMethod — Starts a top-up by open banking, request-to-pay or shopping
+// loan (method). Body: method, creditWalletAccountId, amount, currency;
+// optional returnUrl, bankCode, iban, accountHolderName, buyer,
+// billingAddress, shippingAddress. The key is required. (POST /topups/method)
+func (t *WalletTopups) StartMethod(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
+	return t.wallet.data(ctx, "startMethodTopup", nil, nil, orEmpty(request), idempotencyKey)
+}
+
+// StartLoanVerification — Shopping-loan top-up: starts the customer's
+// verification (a code is sent). Body: identityNumber, birthDate, phone. (POST
+// /topups/:operationId/loan/verification)
+func (t *WalletTopups) StartLoanVerification(ctx context.Context, operationID string, request map[string]any) (json.RawMessage, error) {
+	return t.wallet.data(ctx, "startLoanTopupVerification", map[string]string{"operationId": operationID}, nil, orEmpty(request), "")
+}
+
+// GetLoanOffers — Shopping-loan top-up: the loan offers after the code. Body:
+// verificationId, code. (POST /topups/:operationId/loan/offers)
+func (t *WalletTopups) GetLoanOffers(ctx context.Context, operationID string, request map[string]any) (json.RawMessage, error) {
+	return t.wallet.data(ctx, "getLoanTopupOffers", map[string]string{"operationId": operationID}, nil, orEmpty(request), "")
+}
+
+// StartLoan — Shopping-loan top-up: starts the chosen offer. Body: offerId.
+// The key is required. (POST /topups/:operationId/loan/start)
+func (t *WalletTopups) StartLoan(ctx context.Context, operationID string, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
+	return t.wallet.data(ctx, "startLoanTopupOffer", map[string]string{"operationId": operationID}, nil, orEmpty(request), idempotencyKey)
+}
+
 // WalletPayments — the end user pays the merchant. The creditor is the
 // wallet terminal bound to the signing key (WALLET_TERMINAL_* 403 without
 // one); a businessAccountId in the body is refused.
@@ -554,6 +595,409 @@ func (b *WalletBulkPayouts) Process(ctx context.Context, batchID string) (json.R
 // RetryFailed retries the failed items of a bulk payout.
 func (b *WalletBulkPayouts) RetryFailed(ctx context.Context, batchID string) (json.RawMessage, error) {
 	return b.wallet.data(ctx, "retryFailedBulkPayout", map[string]string{"batchId": batchID}, nil, nil, "")
+}
+
+// WalletRewards — Event rewards: report customer events, read the rewards they
+// earned, export grants.
+type WalletRewards struct{ wallet *WalletClient }
+
+// ListEventTypes — Reward event types defined for your program. Filters:
+// programId. (GET /reward-event-types)
+func (r *WalletRewards) ListEventTypes(ctx context.Context, filters map[string]any) (*CursorPage, error) {
+	return r.wallet.page(ctx, "listRewardEventTypes", nil, orEmpty(filters))
+}
+
+// SubmitEvent — Reports a customer event that may earn a reward. The same
+// eventId again earns nothing new (replayed: true). Body: programId,
+// eventTypeCode, eventId, endUserId, occurredAt; optional attributes,
+// triggeringOperationId, deviceRef, attestation. (POST /reward-events)
+func (r *WalletRewards) SubmitEvent(ctx context.Context, request map[string]any) (json.RawMessage, error) {
+	return r.wallet.data(ctx, "submitRewardEvent", nil, nil, orEmpty(request), "")
+}
+
+// DryRunEvent — Previews which rewards an event would earn; nothing is
+// written. Body: programId, eventTypeCode, eventId, endUserId, occurredAt;
+// optional attributes, triggeringOperationId, deviceRef, attestation. (POST
+// /reward-events/dry-run)
+func (r *WalletRewards) DryRunEvent(ctx context.Context, request map[string]any) (json.RawMessage, error) {
+	return r.wallet.data(ctx, "dryRunRewardEvent", nil, nil, orEmpty(request), "")
+}
+
+// AttestEvent — Sends the verifier attestation of an event whose type is
+// verified by a signed attestation (written once). Body: attestation. (POST
+// /reward-events/:rewardEventId/attestation)
+func (r *WalletRewards) AttestEvent(ctx context.Context, rewardEventID string, request map[string]any) (json.RawMessage, error) {
+	return r.wallet.data(ctx, "attestRewardEvent", map[string]string{"rewardEventId": rewardEventID}, nil, orEmpty(request), "")
+}
+
+// ListEvents — Reported reward events. Filters: programId, endUserId, status,
+// eventTypeCode, limit. (GET /reward-events)
+func (r *WalletRewards) ListEvents(ctx context.Context, filters map[string]any) (*CursorPage, error) {
+	return r.wallet.page(ctx, "listRewardEvents", nil, orEmpty(filters))
+}
+
+// GetEvent — One reward event. (GET /reward-events/:rewardEventId)
+func (r *WalletRewards) GetEvent(ctx context.Context, rewardEventID string) (json.RawMessage, error) {
+	return r.wallet.data(ctx, "getRewardEvent", map[string]string{"rewardEventId": rewardEventID}, nil, nil, "")
+}
+
+// CancelEvent — Cancels a reward event (its pending rewards are not paid).
+// Optional: reason; nil sends {}. (POST /reward-events/:rewardEventId/cancel)
+func (r *WalletRewards) CancelEvent(ctx context.Context, rewardEventID string, request map[string]any) (json.RawMessage, error) {
+	return r.wallet.data(ctx, "cancelRewardEvent", map[string]string{"rewardEventId": rewardEventID}, nil, orEmpty(request), "")
+}
+
+// ListAwards — Rewards earned from events. Filters: campaignId, status,
+// endUserId, beneficiaryRole, limit. (GET /reward-awards)
+func (r *WalletRewards) ListAwards(ctx context.Context, filters map[string]any) (*CursorPage, error) {
+	return r.wallet.page(ctx, "listRewardAwards", nil, orEmpty(filters))
+}
+
+// ListGrants — Rewards granted to end users (every source). Filters:
+// campaignId, endUserId, status, sourceKind, limit. (GET /reward-grants)
+func (r *WalletRewards) ListGrants(ctx context.Context, filters map[string]any) (*CursorPage, error) {
+	return r.wallet.page(ctx, "listRewardGrants", nil, orEmpty(filters))
+}
+
+// ExportGrants — Granted rewards as export rows (rows, nextCursor). Filters:
+// from, to, campaignId, limit, cursor. (GET /reward-grants/export)
+func (r *WalletRewards) ExportGrants(ctx context.Context, filters map[string]any) (json.RawMessage, error) {
+	return r.wallet.data(ctx, "exportRewardGrants", nil, orEmpty(filters), nil, "")
+}
+
+// GetEarnOpportunities — What the end user can earn now (campaigns open to
+// them). Filters: programId, language (programId required). (GET
+// /end-users/:endUserId/earn-opportunities)
+func (r *WalletRewards) GetEarnOpportunities(ctx context.Context, endUserID string, filters map[string]any) (json.RawMessage, error) {
+	return r.wallet.data(ctx, "getEarnOpportunities", map[string]string{"endUserId": endUserID}, orEmpty(filters), nil, "")
+}
+
+// WalletPromoCredits — Promo credit: grant a campaign credit to an end user,
+// list and reverse it.
+type WalletPromoCredits struct{ wallet *WalletClient }
+
+// Grant — Grants promo credit to an end user from a campaign budget. The same
+// externalRef never grants twice. Body: programId, campaignId, endUserId,
+// amountMinor, reasonCode, externalRef; optional reasonText. The key is
+// required. (POST /promo-credits)
+func (p *WalletPromoCredits) Grant(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
+	return p.wallet.data(ctx, "grantPromoCredit", nil, nil, orEmpty(request), idempotencyKey)
+}
+
+// List — Promo credits. Filters: campaignId, endUserId, status, limit. (GET
+// /promo-credits)
+func (p *WalletPromoCredits) List(ctx context.Context, filters map[string]any) (*CursorPage, error) {
+	return p.wallet.page(ctx, "listPromoCredits", nil, orEmpty(filters))
+}
+
+// Reverse — Reverses a promo credit. Optional: reason; nil sends {}. (POST
+// /promo-credits/:promoCreditId/reverse)
+func (p *WalletPromoCredits) Reverse(ctx context.Context, promoCreditID string, request map[string]any) (json.RawMessage, error) {
+	return p.wallet.data(ctx, "reversePromoCredit", map[string]string{"promoCreditId": promoCreditID}, nil, orEmpty(request), "")
+}
+
+// WalletReferrals — Referrals (invite and earn): referral codes, invites,
+// attaching a referee, funnel and lists.
+type WalletReferrals struct{ wallet *WalletClient }
+
+// GetOrCreateCode — The end user's referral code; created on first call. (POST
+// /end-users/:endUserId/referral-code)
+func (f *WalletReferrals) GetOrCreateCode(ctx context.Context, endUserID string) (json.RawMessage, error) {
+	return f.wallet.data(ctx, "getOrCreateReferralCode", map[string]string{"endUserId": endUserID}, nil, nil, "")
+}
+
+// SetCustomCode — Sets a custom referral code for the end user. Body:
+// referralCode; optional campaignId. (PUT /end-users/:endUserId/referral-code)
+func (f *WalletReferrals) SetCustomCode(ctx context.Context, endUserID string, request map[string]any) (json.RawMessage, error) {
+	return f.wallet.data(ctx, "setCustomReferralCode", map[string]string{"endUserId": endUserID}, nil, orEmpty(request), "")
+}
+
+// GetSummary — The end user's referral summary (code, invites, rewards).
+// Filters: language. (GET /end-users/:endUserId/referral)
+func (f *WalletReferrals) GetSummary(ctx context.Context, endUserID string, filters map[string]any) (json.RawMessage, error) {
+	return f.wallet.data(ctx, "getEndUserReferral", map[string]string{"endUserId": endUserID}, orEmpty(filters), nil, "")
+}
+
+// CreateInvite — Invites a phone number on behalf of the end user. Body:
+// phone. (POST /end-users/:endUserId/referral-invites)
+func (f *WalletReferrals) CreateInvite(ctx context.Context, endUserID string, request map[string]any) (json.RawMessage, error) {
+	return f.wallet.data(ctx, "createReferralInvite", map[string]string{"endUserId": endUserID}, nil, orEmpty(request), "")
+}
+
+// ListInvites — The end user's invites. Filters: limit. (GET
+// /end-users/:endUserId/referral-invites)
+func (f *WalletReferrals) ListInvites(ctx context.Context, endUserID string, filters map[string]any) (*CursorPage, error) {
+	return f.wallet.page(ctx, "listReferralInvites", map[string]string{"endUserId": endUserID}, orEmpty(filters))
+}
+
+// ValidateCode — Checks a referral code before sign-up (an invalid code says
+// only valid: false). Filters: programId, language (programId required). (GET
+// /referral-codes/:code)
+func (f *WalletReferrals) ValidateCode(ctx context.Context, code string, filters map[string]any) (json.RawMessage, error) {
+	return f.wallet.data(ctx, "validateReferralCode", map[string]string{"code": code}, orEmpty(filters), nil, "")
+}
+
+// Attach — Attaches a new end user (referee) to the referrer, by code or by
+// referrer id. Body: refereeEndUserId; optional referralCode,
+// referrerEndUserId, deviceRef. (POST /referrals/attach)
+func (f *WalletReferrals) Attach(ctx context.Context, request map[string]any) (json.RawMessage, error) {
+	return f.wallet.data(ctx, "attachReferral", nil, nil, orEmpty(request), "")
+}
+
+// GetFunnel — Referral funnel counts. Filters: programId, campaignId, from,
+// to. (GET /referrals/funnel)
+func (f *WalletReferrals) GetFunnel(ctx context.Context, filters map[string]any) (json.RawMessage, error) {
+	return f.wallet.data(ctx, "getReferralFunnel", nil, orEmpty(filters), nil, "")
+}
+
+// ListTopReferrers — Referrers ranked by referral count. Filters: programId,
+// campaignId, from, to, limit (programId required). (GET
+// /referrals/top-referrers)
+func (f *WalletReferrals) ListTopReferrers(ctx context.Context, filters map[string]any) (*CursorPage, error) {
+	return f.wallet.page(ctx, "listTopReferrers", nil, orEmpty(filters))
+}
+
+// List — Referrals. Filters: programId, campaignId, status, reason,
+// referrerEndUserId, refereeEndUserId, from, to, cursor, limit. (GET
+// /referrals)
+func (f *WalletReferrals) List(ctx context.Context, filters map[string]any) (*CursorPage, error) {
+	return f.wallet.page(ctx, "listReferrals", nil, orEmpty(filters))
+}
+
+// Get — One referral. (GET /referrals/:referralId)
+func (f *WalletReferrals) Get(ctx context.Context, referralID string) (json.RawMessage, error) {
+	return f.wallet.data(ctx, "getReferral", map[string]string{"referralId": referralID}, nil, nil, "")
+}
+
+// WalletCoupons — Coupons: redeem, the end user's coupons, campaign coupon
+// codes and redemptions.
+type WalletCoupons struct{ wallet *WalletClient }
+
+// Redeem — Redeems a coupon code (or coupon QR) for an end user. Body:
+// programId, endUserId; optional couponCode, qrPayload, channel, requestRef.
+// The key is required. (POST /coupons/redeem)
+func (c *WalletCoupons) Redeem(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "redeemCoupon", nil, nil, orEmpty(request), idempotencyKey)
+}
+
+// ListForEndUser — The end user's coupons. Filters: programId, language
+// (programId required). (GET /end-users/:endUserId/coupons)
+func (c *WalletCoupons) ListForEndUser(ctx context.Context, endUserID string, filters map[string]any) (*CursorPage, error) {
+	return c.wallet.page(ctx, "listEndUserCoupons", map[string]string{"endUserId": endUserID}, orEmpty(filters))
+}
+
+// CreateCode — Adds a coupon code to a coupon campaign. Body: code; optional
+// maxRedemptions, validFrom, validUntil. (POST
+// /campaigns/:campaignId/coupon-codes)
+func (c *WalletCoupons) CreateCode(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "createCouponCode", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
+}
+
+// GenerateCodes — Generates a batch of coupon codes. The same key never
+// generates a second batch. Body: count; optional length, prefix, validFrom,
+// validUntil. The key is required. (POST
+// /campaigns/:campaignId/coupon-codes/generate)
+func (c *WalletCoupons) GenerateCodes(ctx context.Context, campaignID string, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "generateCouponCodes", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), idempotencyKey)
+}
+
+// ListCodes — The coupon codes of a campaign. Filters: status, batchId,
+// beforeId, limit. (GET /campaigns/:campaignId/coupon-codes)
+func (c *WalletCoupons) ListCodes(ctx context.Context, campaignID string, filters map[string]any) (*CursorPage, error) {
+	return c.wallet.page(ctx, "listCouponCodes", map[string]string{"campaignId": campaignID}, orEmpty(filters))
+}
+
+// SetCodeStatus — Activates or deactivates a coupon code. Body: status. (POST
+// /coupon-codes/:couponCodeId/status)
+func (c *WalletCoupons) SetCodeStatus(ctx context.Context, couponCodeID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "setCouponCodeStatus", map[string]string{"couponCodeId": couponCodeID}, nil, orEmpty(request), "")
+}
+
+// GetCodeQr — The QR payload of a coupon code. (GET
+// /coupon-codes/:couponCodeId/qr)
+func (c *WalletCoupons) GetCodeQr(ctx context.Context, couponCodeID string) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "getCouponCodeQr", map[string]string{"couponCodeId": couponCodeID}, nil, nil, "")
+}
+
+// ListRedemptions — Coupon redemptions. Filters: campaignId, endUserId,
+// status, limit. (GET /coupon-redemptions)
+func (c *WalletCoupons) ListRedemptions(ctx context.Context, filters map[string]any) (*CursorPage, error) {
+	return c.wallet.page(ctx, "listCouponRedemptions", nil, orEmpty(filters))
+}
+
+// WalletQuests — Quests: an end user's quests and quest progress.
+type WalletQuests struct{ wallet *WalletClient }
+
+// ListForEndUser — The end user's quests and their progress. Filters:
+// programId, language (programId required). (GET /end-users/:endUserId/quests)
+func (q *WalletQuests) ListForEndUser(ctx context.Context, endUserID string, filters map[string]any) (*CursorPage, error) {
+	return q.wallet.page(ctx, "listEndUserQuests", map[string]string{"endUserId": endUserID}, orEmpty(filters))
+}
+
+// ListProgress — Quest progress across end users. Filters: campaignId,
+// endUserId, status, limit. (GET /quest-progress)
+func (q *WalletQuests) ListProgress(ctx context.Context, filters map[string]any) (*CursorPage, error) {
+	return q.wallet.page(ctx, "listQuestProgress", nil, orEmpty(filters))
+}
+
+// WalletLeaderboards — Leaderboards: standings, periods and period standings
+// of a campaign.
+type WalletLeaderboards struct{ wallet *WalletClient }
+
+// Get — The leaderboard of a campaign (current period unless periodId).
+// Filters: periodId, endUserId. (GET /leaderboards/:campaignId)
+func (l *WalletLeaderboards) Get(ctx context.Context, campaignID string, filters map[string]any) (json.RawMessage, error) {
+	return l.wallet.data(ctx, "getLeaderboard", map[string]string{"campaignId": campaignID}, orEmpty(filters), nil, "")
+}
+
+// ListPeriods — The leaderboard periods of a campaign. Filters: limit. (GET
+// /campaigns/:campaignId/leaderboard-periods)
+func (l *WalletLeaderboards) ListPeriods(ctx context.Context, campaignID string, filters map[string]any) (*CursorPage, error) {
+	return l.wallet.page(ctx, "listLeaderboardPeriods", map[string]string{"campaignId": campaignID}, orEmpty(filters))
+}
+
+// ListStandings — The standings of a leaderboard period (afterRank pages).
+// Filters: afterRank, limit. (GET /leaderboard-periods/:periodId/standings)
+func (l *WalletLeaderboards) ListStandings(ctx context.Context, periodID string, filters map[string]any) (*CursorPage, error) {
+	return l.wallet.page(ctx, "listLeaderboardStandings", map[string]string{"periodId": periodID}, orEmpty(filters))
+}
+
+// WalletCampaigns — Campaigns (wallet:campaign:api): templates, versions,
+// status, display, business-funded budget and reports.
+type WalletCampaigns struct{ wallet *WalletClient }
+
+// ListTemplates — Ready campaign templates. (GET /campaign-templates)
+func (c *WalletCampaigns) ListTemplates(ctx context.Context) (*CursorPage, error) {
+	return c.wallet.page(ctx, "listCampaignTemplates", nil, nil)
+}
+
+// CreateFromTemplate — Creates a campaign (and its first DRAFT version) from a
+// template. Body: templateKey, programId, name, asset, rewardQuantity;
+// optional eventTypeCode, minAmountMinor, rewardType, rewardOptions,
+// payerType, payerAccountRef, totalBudgetMinor, startsAt, endsAt,
+// displayMetadata, refereeRewardQuantity, bonusQuantity, tierEveryN. (POST
+// /campaign-templates/campaigns)
+func (c *WalletCampaigns) CreateFromTemplate(ctx context.Context, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "createCampaignFromTemplate", nil, nil, orEmpty(request), "")
+}
+
+// List — Campaigns. Filters: programId, kind. (GET /campaigns)
+func (c *WalletCampaigns) List(ctx context.Context, filters map[string]any) (*CursorPage, error) {
+	return c.wallet.page(ctx, "listCampaigns", nil, orEmpty(filters))
+}
+
+// Create — Creates a campaign with its first DRAFT version. Body: programId,
+// name, asset; optional payerType, payerAccountRef, accrualTiming,
+// accrualDelayDays, startsAt, endsAt, stackable, priority, exclusiveGroup,
+// perOperationCapMinor, minTransactionAmountMinor, totalBudgetMinor,
+// perUserCapMinor, displayMetadata, ruleSet, calculatorType, calculatorParams,
+// kind, rewardForm, rewardTransferable, rewardExpiryDays, rewardConfig,
+// rewardLimits, reviewTimeoutHours, reviewTimeoutAction, budgetAlertPercent,
+// paidRewardOnReversal, rewardType, rewardOptions, variants. (POST /campaigns)
+func (c *WalletCampaigns) Create(ctx context.Context, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "createCampaign", nil, nil, orEmpty(request), "")
+}
+
+// Get — One campaign with its versions. (GET /campaigns/:campaignId)
+func (c *WalletCampaigns) Get(ctx context.Context, campaignID string) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "getCampaign", map[string]string{"campaignId": campaignID}, nil, nil, "")
+}
+
+// Copy — Copies a campaign as a new DRAFT. Optional: name, startsAt, endsAt;
+// nil sends {}. (POST /campaigns/:campaignId/copy)
+func (c *WalletCampaigns) Copy(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "copyCampaign", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
+}
+
+// CreateVersion — Adds a DRAFT version to a campaign. Optional: ruleSet,
+// calculatorType, calculatorParams, rewardConfig; nil sends {}. (POST
+// /campaigns/:campaignId/versions)
+func (c *WalletCampaigns) CreateVersion(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "createCampaignVersion", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
+}
+
+// UpdateVersion — Changes a DRAFT version. Optional: ruleSet, calculatorType,
+// calculatorParams, rewardConfig; nil sends {}. (PATCH
+// /campaign-versions/:versionId)
+func (c *WalletCampaigns) UpdateVersion(ctx context.Context, versionID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "updateCampaignVersion", map[string]string{"versionId": versionID}, nil, orEmpty(request), "")
+}
+
+// SubmitVersion — Submits a DRAFT version for approval (a different person
+// approves it in the panel). (POST /campaign-versions/:versionId/submit)
+func (c *WalletCampaigns) SubmitVersion(ctx context.Context, versionID string) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "submitCampaignVersion", map[string]string{"versionId": versionID}, nil, nil, "")
+}
+
+// SetStatus — Pauses or ends a campaign (targetStatus PAUSED or ENDED). Body:
+// targetStatus. (POST /campaigns/:campaignId/status)
+func (c *WalletCampaigns) SetStatus(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "setCampaignStatus", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
+}
+
+// UpdateDisplay — Replaces what the customer sees (displayMetadata). Body:
+// displayMetadata. (PUT /campaigns/:campaignId/display)
+func (c *WalletCampaigns) UpdateDisplay(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "updateCampaignDisplay", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
+}
+
+// UpdateEngagementSettings — Changes the reward type, reward options and
+// variants. Optional: rewardType, rewardOptions, variants; nil sends {}. (PUT
+// /campaigns/:campaignId/engagement-settings)
+func (c *WalletCampaigns) UpdateEngagementSettings(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "updateCampaignEngagementSettings", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
+}
+
+// RequestSponsorActivation — Asks the funding business to approve a
+// business-funded campaign with a one-time code (answer: masked target). (POST
+// /campaign-versions/:versionId/sponsor-activation)
+func (c *WalletCampaigns) RequestSponsorActivation(ctx context.Context, versionID string) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "requestSponsorActivation", map[string]string{"versionId": versionID}, nil, nil, "")
+}
+
+// ResendSponsorCode — Resends the business approval code. (POST
+// /sponsor-requests/:requestId/resend)
+func (c *WalletCampaigns) ResendSponsorCode(ctx context.Context, requestID string) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "resendSponsorCode", map[string]string{"requestId": requestID}, nil, nil, "")
+}
+
+// ConfirmSponsorCode — Confirms with the code the business received; the
+// budget is held and the campaign goes live. Body: code. (POST
+// /sponsor-requests/:requestId/confirm)
+func (c *WalletCampaigns) ConfirmSponsorCode(ctx context.Context, requestID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "confirmSponsorCode", map[string]string{"requestId": requestID}, nil, orEmpty(request), "")
+}
+
+// CancelSponsorRequest — Cancels a pending business approval. (POST
+// /sponsor-requests/:requestId/cancel)
+func (c *WalletCampaigns) CancelSponsorRequest(ctx context.Context, requestID string) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "cancelSponsorRequest", map[string]string{"requestId": requestID}, nil, nil, "")
+}
+
+// GetSponsorBudget — The budget held from the business wallet and its usage.
+// (GET /campaigns/:campaignId/sponsor-budget)
+func (c *WalletCampaigns) GetSponsorBudget(ctx context.Context, campaignID string) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "getSponsorBudget", map[string]string{"campaignId": campaignID}, nil, nil, "")
+}
+
+// IncreaseSponsorBudget — Raises the business-funded budget to
+// newTotalBudgetMinor. Body: newTotalBudgetMinor. (POST
+// /campaigns/:campaignId/sponsor-budget/increase)
+func (c *WalletCampaigns) IncreaseSponsorBudget(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "increaseSponsorBudget", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
+}
+
+// DecreaseSponsorBudget — Lowers the business-funded budget to
+// newTotalBudgetMinor. Body: newTotalBudgetMinor. (POST
+// /campaigns/:campaignId/sponsor-budget/decrease)
+func (c *WalletCampaigns) DecreaseSponsorBudget(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "decreaseSponsorBudget", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
+}
+
+// GetEngagementReport — Engagement report of a campaign. Filters: from, to.
+// (GET /campaigns/:campaignId/engagement-report)
+func (c *WalletCampaigns) GetEngagementReport(ctx context.Context, campaignID string, filters map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "getCampaignEngagementReport", map[string]string{"campaignId": campaignID}, orEmpty(filters), nil, "")
 }
 
 // ── Route invoker ────────────────────────────────────────────────────────

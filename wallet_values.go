@@ -359,8 +359,10 @@ var walletRoutes = map[string]Route{
 
 	// End users
 	// customerContact {email} pins the code address of the customer session
-	// (requires externalCustomerId and accountType PERSONAL).
-	"createEndUser":          {Method: "POST", Path: "/api/v1/wallet/end-users", IdempotencyKey: true, Required: []string{"programId", "accountType", "phone"}, Optional: []string{"externalCustomerId", "kycRef", "kycLevelCache", "displayName", "corporateAccountId", "defaultCurrency", "customerContact"}},
+	// (requires externalCustomerId and accountType PERSONAL). referralCode: the
+	// code the customer signed up with; deviceRef: your device reference for
+	// referral abuse checks.
+	"createEndUser":          {Method: "POST", Path: "/api/v1/wallet/end-users", IdempotencyKey: true, Required: []string{"programId", "accountType", "phone"}, Optional: []string{"externalCustomerId", "kycRef", "kycLevelCache", "displayName", "corporateAccountId", "defaultCurrency", "customerContact", "referralCode", "deviceRef"}},
 	"listEndUsers":           {Method: "GET", Path: "/api/v1/wallet/end-users", Query: []string{"programId", "accountType", "status", "corporateAccountId", "merchantCategoryState", "limit", "cursor"}},
 	"getEndUserByExternalId": {Method: "GET", Path: "/api/v1/wallet/end-users/by-external/:externalCustomerId", Query: []string{"programId"}},
 	"getEndUser":             {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId"},
@@ -446,6 +448,87 @@ var walletRoutes = map[string]Route{
 	"rejectBulkPayout":      {Method: "POST", Path: "/api/v1/wallet/bulk-payouts/:batchId/reject", Optional: []string{"reason"}},
 	"processBulkPayout":     {Method: "POST", Path: "/api/v1/wallet/bulk-payouts/:batchId/process"},
 	"retryFailedBulkPayout": {Method: "POST", Path: "/api/v1/wallet/bulk-payouts/:batchId/retry-failed"},
+
+	// Event rewards (reads and event reports).
+	"listRewardEventTypes": {Method: "GET", Path: "/api/v1/wallet/reward-event-types", Query: []string{"programId"}},
+	"submitRewardEvent":    {Method: "POST", Path: "/api/v1/wallet/reward-events", Required: []string{"programId", "eventTypeCode", "eventId", "endUserId", "occurredAt"}, Optional: []string{"attributes", "triggeringOperationId", "deviceRef", "attestation"}},
+	"dryRunRewardEvent":    {Method: "POST", Path: "/api/v1/wallet/reward-events/dry-run", Required: []string{"programId", "eventTypeCode", "eventId", "endUserId", "occurredAt"}, Optional: []string{"attributes", "triggeringOperationId", "deviceRef", "attestation"}},
+	"attestRewardEvent":    {Method: "POST", Path: "/api/v1/wallet/reward-events/:rewardEventId/attestation", Required: []string{"attestation"}},
+	"listRewardEvents":     {Method: "GET", Path: "/api/v1/wallet/reward-events", Query: []string{"programId", "endUserId", "status", "eventTypeCode", "limit"}},
+	"getRewardEvent":       {Method: "GET", Path: "/api/v1/wallet/reward-events/:rewardEventId"},
+	"cancelRewardEvent":    {Method: "POST", Path: "/api/v1/wallet/reward-events/:rewardEventId/cancel", Optional: []string{"reason"}},
+	"listRewardAwards":     {Method: "GET", Path: "/api/v1/wallet/reward-awards", Query: []string{"campaignId", "status", "endUserId", "beneficiaryRole", "limit"}},
+	"listRewardGrants":     {Method: "GET", Path: "/api/v1/wallet/reward-grants", Query: []string{"campaignId", "endUserId", "status", "sourceKind", "limit"}},
+	"exportRewardGrants":   {Method: "GET", Path: "/api/v1/wallet/reward-grants/export", Query: []string{"from", "to", "campaignId", "limit", "cursor"}},
+	"getEarnOpportunities": {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/earn-opportunities", Query: []string{"programId", "language"}, RequiredQuery: []string{"programId"}},
+
+	// Promo credit, granted from a campaign budget.
+	"grantPromoCredit":   {Method: "POST", Path: "/api/v1/wallet/promo-credits", IdempotencyKey: true, Required: []string{"programId", "campaignId", "endUserId", "amountMinor", "reasonCode", "externalRef"}, Optional: []string{"reasonText"}},
+	"listPromoCredits":   {Method: "GET", Path: "/api/v1/wallet/promo-credits", Query: []string{"campaignId", "endUserId", "status", "limit"}},
+	"reversePromoCredit": {Method: "POST", Path: "/api/v1/wallet/promo-credits/:promoCreditId/reverse", Optional: []string{"reason"}},
+
+	// Referrals (invite and earn).
+	"getOrCreateReferralCode": {Method: "POST", Path: "/api/v1/wallet/end-users/:endUserId/referral-code"},
+	"setCustomReferralCode":   {Method: "PUT", Path: "/api/v1/wallet/end-users/:endUserId/referral-code", Required: []string{"referralCode"}, Optional: []string{"campaignId"}},
+	"getEndUserReferral":      {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/referral", Query: []string{"language"}},
+	"createReferralInvite":    {Method: "POST", Path: "/api/v1/wallet/end-users/:endUserId/referral-invites", Required: []string{"phone"}},
+	"listReferralInvites":     {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/referral-invites", Query: []string{"limit"}},
+	"validateReferralCode":    {Method: "GET", Path: "/api/v1/wallet/referral-codes/:code", Query: []string{"programId", "language"}, RequiredQuery: []string{"programId"}},
+	"attachReferral":          {Method: "POST", Path: "/api/v1/wallet/referrals/attach", Required: []string{"refereeEndUserId"}, Optional: []string{"referralCode", "referrerEndUserId", "deviceRef"}},
+	"getReferralFunnel":       {Method: "GET", Path: "/api/v1/wallet/referrals/funnel", Query: []string{"programId", "campaignId", "from", "to"}},
+	"listTopReferrers":        {Method: "GET", Path: "/api/v1/wallet/referrals/top-referrers", Query: []string{"programId", "campaignId", "from", "to", "limit"}, RequiredQuery: []string{"programId"}},
+	"listReferrals":           {Method: "GET", Path: "/api/v1/wallet/referrals", Query: []string{"programId", "campaignId", "status", "reason", "referrerEndUserId", "refereeEndUserId", "from", "to", "cursor", "limit"}},
+	"getReferral":             {Method: "GET", Path: "/api/v1/wallet/referrals/:referralId"},
+
+	// Coupons.
+	"redeemCoupon":          {Method: "POST", Path: "/api/v1/wallet/coupons/redeem", IdempotencyKey: true, Required: []string{"programId", "endUserId"}, Optional: []string{"couponCode", "qrPayload", "channel", "requestRef"}},
+	"listEndUserCoupons":    {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/coupons", Query: []string{"programId", "language"}, RequiredQuery: []string{"programId"}},
+	"createCouponCode":      {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/coupon-codes", Required: []string{"code"}, Optional: []string{"maxRedemptions", "validFrom", "validUntil"}},
+	"generateCouponCodes":   {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/coupon-codes/generate", IdempotencyKey: true, Required: []string{"count"}, Optional: []string{"length", "prefix", "validFrom", "validUntil"}},
+	"listCouponCodes":       {Method: "GET", Path: "/api/v1/wallet/campaigns/:campaignId/coupon-codes", Query: []string{"status", "batchId", "beforeId", "limit"}},
+	"setCouponCodeStatus":   {Method: "POST", Path: "/api/v1/wallet/coupon-codes/:couponCodeId/status", Required: []string{"status"}},
+	"getCouponCodeQr":       {Method: "GET", Path: "/api/v1/wallet/coupon-codes/:couponCodeId/qr"},
+	"listCouponRedemptions": {Method: "GET", Path: "/api/v1/wallet/coupon-redemptions", Query: []string{"campaignId", "endUserId", "status", "limit"}},
+
+	// Quests.
+	"listEndUserQuests": {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/quests", Query: []string{"programId", "language"}, RequiredQuery: []string{"programId"}},
+	"listQuestProgress": {Method: "GET", Path: "/api/v1/wallet/quest-progress", Query: []string{"campaignId", "endUserId", "status", "limit"}},
+
+	// Leaderboards.
+	"getLeaderboard":           {Method: "GET", Path: "/api/v1/wallet/leaderboards/:campaignId", Query: []string{"periodId", "endUserId"}},
+	"listLeaderboardPeriods":   {Method: "GET", Path: "/api/v1/wallet/campaigns/:campaignId/leaderboard-periods", Query: []string{"limit"}},
+	"listLeaderboardStandings": {Method: "GET", Path: "/api/v1/wallet/leaderboard-periods/:periodId/standings", Query: []string{"afterRank", "limit"}},
+
+	// Campaigns through the API (permission wallet:campaign:api). Approval
+	// stays in the panel (four eyes); a business-funded budget is confirmed
+	// with the business's one-time code.
+	"listCampaignTemplates":            {Method: "GET", Path: "/api/v1/wallet/campaign-templates"},
+	"createCampaignFromTemplate":       {Method: "POST", Path: "/api/v1/wallet/campaign-templates/campaigns", Required: []string{"templateKey", "programId", "name", "asset", "rewardQuantity"}, Optional: []string{"eventTypeCode", "minAmountMinor", "rewardType", "rewardOptions", "payerType", "payerAccountRef", "totalBudgetMinor", "startsAt", "endsAt", "displayMetadata", "refereeRewardQuantity", "bonusQuantity", "tierEveryN"}},
+	"listCampaigns":                    {Method: "GET", Path: "/api/v1/wallet/campaigns", Query: []string{"programId", "kind"}},
+	"createCampaign":                   {Method: "POST", Path: "/api/v1/wallet/campaigns", Required: []string{"programId", "name", "asset"}, Optional: []string{"payerType", "payerAccountRef", "accrualTiming", "accrualDelayDays", "startsAt", "endsAt", "stackable", "priority", "exclusiveGroup", "perOperationCapMinor", "minTransactionAmountMinor", "totalBudgetMinor", "perUserCapMinor", "displayMetadata", "ruleSet", "calculatorType", "calculatorParams", "kind", "rewardForm", "rewardTransferable", "rewardExpiryDays", "rewardConfig", "rewardLimits", "reviewTimeoutHours", "reviewTimeoutAction", "budgetAlertPercent", "paidRewardOnReversal", "rewardType", "rewardOptions", "variants"}},
+	"getCampaign":                      {Method: "GET", Path: "/api/v1/wallet/campaigns/:campaignId"},
+	"copyCampaign":                     {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/copy", Optional: []string{"name", "startsAt", "endsAt"}},
+	"createCampaignVersion":            {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/versions", Optional: []string{"ruleSet", "calculatorType", "calculatorParams", "rewardConfig"}},
+	"updateCampaignVersion":            {Method: "PATCH", Path: "/api/v1/wallet/campaign-versions/:versionId", Optional: []string{"ruleSet", "calculatorType", "calculatorParams", "rewardConfig"}},
+	"submitCampaignVersion":            {Method: "POST", Path: "/api/v1/wallet/campaign-versions/:versionId/submit"},
+	"setCampaignStatus":                {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/status", Required: []string{"targetStatus"}},
+	"updateCampaignDisplay":            {Method: "PUT", Path: "/api/v1/wallet/campaigns/:campaignId/display", Required: []string{"displayMetadata"}},
+	"updateCampaignEngagementSettings": {Method: "PUT", Path: "/api/v1/wallet/campaigns/:campaignId/engagement-settings", Optional: []string{"rewardType", "rewardOptions", "variants"}},
+	"requestSponsorActivation":         {Method: "POST", Path: "/api/v1/wallet/campaign-versions/:versionId/sponsor-activation"},
+	"resendSponsorCode":                {Method: "POST", Path: "/api/v1/wallet/sponsor-requests/:requestId/resend"},
+	"confirmSponsorCode":               {Method: "POST", Path: "/api/v1/wallet/sponsor-requests/:requestId/confirm", Required: []string{"code"}},
+	"cancelSponsorRequest":             {Method: "POST", Path: "/api/v1/wallet/sponsor-requests/:requestId/cancel"},
+	"getSponsorBudget":                 {Method: "GET", Path: "/api/v1/wallet/campaigns/:campaignId/sponsor-budget"},
+	"increaseSponsorBudget":            {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/sponsor-budget/increase", Required: []string{"newTotalBudgetMinor"}},
+	"decreaseSponsorBudget":            {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/sponsor-budget/decrease", Required: []string{"newTotalBudgetMinor"}},
+	"getCampaignEngagementReport":      {Method: "GET", Path: "/api/v1/wallet/campaigns/:campaignId/engagement-report", Query: []string{"from", "to"}},
+
+	// Top-up by open banking / request-to-pay / shopping loan (method); the
+	// loan steps follow the operation the method top-up returned.
+	"startMethodTopup":           {Method: "POST", Path: "/api/v1/wallet/topups/method", IdempotencyKey: true, Required: []string{"method", "creditWalletAccountId", "amount", "currency"}, Optional: []string{"returnUrl", "bankCode", "iban", "accountHolderName", "buyer", "billingAddress", "shippingAddress"}},
+	"startLoanTopupVerification": {Method: "POST", Path: "/api/v1/wallet/topups/:operationId/loan/verification", Required: []string{"identityNumber", "birthDate", "phone"}},
+	"getLoanTopupOffers":         {Method: "POST", Path: "/api/v1/wallet/topups/:operationId/loan/offers", Required: []string{"verificationId", "code"}},
+	"startLoanTopupOffer":        {Method: "POST", Path: "/api/v1/wallet/topups/:operationId/loan/start", IdempotencyKey: true, Required: []string{"offerId"}},
 
 	// Merchant-vouched customer session (permission
 	// wallet:customer-session:create). No end-user id, identity id, tenant,
