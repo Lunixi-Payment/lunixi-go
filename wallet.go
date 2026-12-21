@@ -54,6 +54,8 @@ type WalletClient struct {
 	BulkPayouts  *WalletBulkPayouts
 	Rewards      *WalletRewards
 	PromoCredits *WalletPromoCredits
+	Segments     *WalletSegments
+	Loyalty      *WalletLoyalty
 	Referrals    *WalletReferrals
 	Coupons      *WalletCoupons
 	Quests       *WalletQuests
@@ -81,6 +83,8 @@ func newWalletClient(c *Client) *WalletClient {
 	w.BulkPayouts = &WalletBulkPayouts{wallet: w}
 	w.Rewards = &WalletRewards{wallet: w}
 	w.PromoCredits = &WalletPromoCredits{wallet: w}
+	w.Segments = &WalletSegments{wallet: w}
+	w.Loyalty = &WalletLoyalty{wallet: w}
 	w.Referrals = &WalletReferrals{wallet: w}
 	w.Coupons = &WalletCoupons{wallet: w}
 	w.Quests = &WalletQuests{wallet: w}
@@ -157,6 +161,25 @@ func (e *WalletEndUsers) GetByExternalID(ctx context.Context, externalCustomerID
 // Freeze freezes an end user; reason "" sends none. The key is required.
 func (e *WalletEndUsers) Freeze(ctx context.Context, endUserID, reason, idempotencyKey string) (json.RawMessage, error) {
 	return e.wallet.data(ctx, "freezeEndUser", map[string]string{"endUserId": endUserID}, nil, optionalText(map[string]any{}, "reason", reason), idempotencyKey)
+}
+
+// Close closes an end user; reason "" sends none. Every balance must be zero
+// (409 WALLET_BALANCE_NOT_ZERO) and nothing may be pending (409
+// WALLET_ENDUSER_PENDING_OPERATIONS); pending rewards are taken back. The key
+// is required. Answer: endUser. (POST /end-users/:endUserId/close)
+func (e *WalletEndUsers) Close(ctx context.Context, endUserID, reason, idempotencyKey string) (json.RawMessage, error) {
+	return e.wallet.data(ctx, "closeEndUser", map[string]string{"endUserId": endUserID}, nil, optionalText(map[string]any{}, "reason", reason), idempotencyKey)
+}
+
+// Reopen reopens a CLOSED end user (a returning customer); reason and
+// externalCustomerID "" send none (the current external id is kept). When
+// another end user has externalCustomerID the gateway answers 409
+// WALLET_ENDUSER_EXISTS; its APIError.Details carries endUserId, status and
+// matchedBy. The key is required. Answer: endUser.
+// (POST /end-users/:endUserId/reopen)
+func (e *WalletEndUsers) Reopen(ctx context.Context, endUserID, reason, externalCustomerID, idempotencyKey string) (json.RawMessage, error) {
+	body := optionalText(optionalText(map[string]any{}, "reason", reason), "externalCustomerId", externalCustomerID)
+	return e.wallet.data(ctx, "reopenEndUser", map[string]string{"endUserId": endUserID}, nil, body, idempotencyKey)
 }
 
 // GetBalances reads the balances of an end user's accounts.
@@ -443,9 +466,22 @@ type WalletPayments struct{ wallet *WalletClient }
 // (1–200 items, WalletBasketItemRequired / WalletBasketItemOptional); price is
 // the line total in minor units and the prices add up to amount.
 // orderDescription (at most 140 characters) is the order title the buyer
-// sees. The key is required.
+// sees. Optional couponCode and pointsToUse (positive integer string) apply a
+// coupon and loyalty points at payment; the answer adds discountTotal,
+// customerCharge (taken from the buyer's balance: buyerTotalCharge −
+// discountTotal) and discounts. The business receives the full amount. The
+// key is required.
 func (p *WalletPayments) Request(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	return p.wallet.data(ctx, "requestPayment", nil, nil, orEmpty(request), idempotencyKey)
+}
+
+// Quote — Coupon / points preview at payment: coupon discount, points used and
+// their value, remaining amount and the most points usable. Body: amount,
+// currency; optional buyerWalletNo, buyerPhone, couponCode, pointsToUse (omit
+// it to read only maxUsablePoints). Reserves nothing; fees and tax are not part
+// of it. (POST /payments/quote)
+func (p *WalletPayments) Quote(ctx context.Context, request map[string]any) (json.RawMessage, error) {
+	return p.wallet.data(ctx, "quotePaymentDiscount", nil, nil, orEmpty(request), "")
 }
 
 // Approve approves a payment request (buyerEndUserId, integrityHash, nonce,
@@ -456,13 +492,17 @@ func (p *WalletPayments) Approve(ctx context.Context, operationID string, reques
 
 // Collect collects with the payment code the buyer shows (code, amount,
 // currency, basketItems, optional orderRef, paymentPurpose, locale,
-// orderDescription). The key is required.
+// orderDescription, couponCode). Points are chosen by the customer when
+// creating the code; pointsToUse here is refused (400
+// WALLET_POINTS_NOT_ACCEPTED). The answer carries discountTotal,
+// customerCharge and discounts. The key is required.
 func (p *WalletPayments) Collect(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	return p.wallet.data(ctx, "collectByCode", nil, nil, orEmpty(request), idempotencyKey)
 }
 
 // Get reads a payment: {operation, history}; operation carries the basket
-// (basketItems with lineNo, orderDescription, basketItemCount, basketDigest).
+// (basketItems with lineNo, orderDescription, basketItemCount, basketDigest)
+// and the coupon / points discount (discountAmount, discounts).
 func (p *WalletPayments) Get(ctx context.Context, operationID string) (json.RawMessage, error) {
 	return p.wallet.data(ctx, "getPayment", map[string]string{"operationId": operationID}, nil, nil, "")
 }
@@ -602,7 +642,8 @@ func (b *WalletBulkPayouts) RetryFailed(ctx context.Context, batchID string) (js
 type WalletRewards struct{ wallet *WalletClient }
 
 // ListEventTypes — Reward event types defined for your program. Filters:
-// programId. (GET /reward-event-types)
+// programId, status (ACTIVE, DISABLED, ARCHIVED; all, archived included, when
+// omitted). (GET /reward-event-types)
 func (r *WalletRewards) ListEventTypes(ctx context.Context, filters map[string]any) (*CursorPage, error) {
 	return r.wallet.page(ctx, "listRewardEventTypes", nil, orEmpty(filters))
 }
@@ -665,11 +706,31 @@ func (r *WalletRewards) ExportGrants(ctx context.Context, filters map[string]any
 	return r.wallet.data(ctx, "exportRewardGrants", nil, orEmpty(filters), nil, "")
 }
 
+// ExportLedger — The unified reward ledger: every reward type (cashback,
+// event, referral, promo credit, coupon, quest, leaderboard, badge) in one
+// stream, oldest first, as rows and nextCursor; amounts are minor-unit
+// strings. Filters: from, to (window at most 366 days), campaignId,
+// endUserId, types (comma-separated, e.g. "CASHBACK,BADGE"), limit (1-1000),
+// cursor. Permission wallet:report:read. (GET /reward-ledger/export)
+func (r *WalletRewards) ExportLedger(ctx context.Context, filters map[string]any) (json.RawMessage, error) {
+	return r.wallet.data(ctx, "exportRewardLedger", nil, orEmpty(filters), nil, "")
+}
+
 // GetEarnOpportunities — What the end user can earn now (campaigns open to
 // them). Filters: programId, language (programId required). (GET
 // /end-users/:endUserId/earn-opportunities)
 func (r *WalletRewards) GetEarnOpportunities(ctx context.Context, endUserID string, filters map[string]any) (json.RawMessage, error) {
 	return r.wallet.data(ctx, "getEarnOpportunities", map[string]string{"endUserId": endUserID}, orEmpty(filters), nil, "")
+}
+
+// ListHistory — The end user's reward movements (cashback, event reward,
+// referral, promo credit, coupon, quest, leaderboard), newest first. Filters:
+// language, limit (1-100), cursor, kinds (comma-separated, e.g.
+// CASHBACK,EVENT,REFERRAL; at most 10). Items carry rewardKind, amountMinor,
+// asset, status, campaignId, campaignName, title, description. Permission
+// wallet:enduser:read. (GET /end-users/:endUserId/reward-history)
+func (r *WalletRewards) ListHistory(ctx context.Context, endUserID string, filters map[string]any) (*CursorPage, error) {
+	return r.wallet.page(ctx, "listEndUserRewardHistory", map[string]string{"endUserId": endUserID}, orEmpty(filters))
 }
 
 // WalletPromoCredits — Promo credit: grant a campaign credit to an end user,
@@ -696,6 +757,64 @@ func (p *WalletPromoCredits) Reverse(ctx context.Context, promoCreditID string, 
 	return p.wallet.data(ctx, "reversePromoCredit", map[string]string{"promoCreditId": promoCreditID}, nil, orEmpty(request), "")
 }
 
+// WalletSegments — Customer groups (segments): list groups and members, add
+// or remove up to 1000 customers per request on a manually managed group.
+// Permissions wallet:segment:read / wallet:segment:write.
+type WalletSegments struct{ wallet *WalletClient }
+
+// List — Customer groups. Filter: programId. (GET /segments)
+func (s *WalletSegments) List(ctx context.Context, filters map[string]any) (*CursorPage, error) {
+	return s.wallet.page(ctx, "listSegments", nil, orEmpty(filters))
+}
+
+// ListMembers — Members of a group, cursor paged. Filters: limit (1-200),
+// cursor. (GET /segments/:segmentId/members)
+func (s *WalletSegments) ListMembers(ctx context.Context, segmentID string, filters map[string]any) (*CursorPage, error) {
+	return s.wallet.page(ctx, "listSegmentMembers", map[string]string{"segmentId": segmentID}, orEmpty(filters))
+}
+
+// AddMembers — Adds customers to a manually managed group. Body: endUserIds
+// (1-1000), reason (3-400 characters). Row results ADDED, ALREADY_MEMBER,
+// NOT_FOUND. The key is required. (POST /segments/:segmentId/members)
+func (s *WalletSegments) AddMembers(ctx context.Context, segmentID string, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
+	return s.wallet.data(ctx, "addSegmentMembers", map[string]string{"segmentId": segmentID}, nil, orEmpty(request), idempotencyKey)
+}
+
+// RemoveMembers — Removes customers from a manually managed group. Body:
+// endUserIds (1-1000), reason. Row results REMOVED, NOT_MEMBER. The key is
+// required. (POST /segments/:segmentId/members/remove)
+func (s *WalletSegments) RemoveMembers(ctx context.Context, segmentID string, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
+	return s.wallet.data(ctx, "removeSegmentMembers", map[string]string{"segmentId": segmentID}, nil, orEmpty(request), idempotencyKey)
+}
+
+// WalletLoyalty — Loyalty of an end user: points, points about to expire,
+// tier and distance to the next tier, badges, the points ledger, and
+// converting points into balance on the customer's own wallet account.
+// Permissions wallet:loyalty:read / wallet:loyalty:redeem.
+type WalletLoyalty struct{ wallet *WalletClient }
+
+// GetSummary — Points balance per loyalty program with the points expiring
+// soon, tier with nextTier, and badges. Filters: loyaltyProgramId,
+// expiringWithinDays (1-366, default 30). (GET /end-users/:endUserId/loyalty)
+func (l *WalletLoyalty) GetSummary(ctx context.Context, endUserID string, filters map[string]any) (json.RawMessage, error) {
+	return l.wallet.data(ctx, "getLoyaltySummary", map[string]string{"endUserId": endUserID}, orEmpty(filters), nil, "")
+}
+
+// ListLedger — Points movements, newest first. Filters: loyaltyProgramId
+// (required when there are several loyalty programs), limit (1-200), cursor.
+// (GET /end-users/:endUserId/loyalty/ledger)
+func (l *WalletLoyalty) ListLedger(ctx context.Context, endUserID string, filters map[string]any) (*CursorPage, error) {
+	return l.wallet.page(ctx, "listLoyaltyLedger", map[string]string{"endUserId": endUserID}, orEmpty(filters))
+}
+
+// Redeem — Converts points into balance on the customer's own wallet account,
+// at the program's rate. Body: loyaltyProgramId, walletAccountId, points
+// (positive integer string). The key is required. (POST
+// /end-users/:endUserId/loyalty/redeem)
+func (l *WalletLoyalty) Redeem(ctx context.Context, endUserID string, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
+	return l.wallet.data(ctx, "redeemLoyaltyPoints", map[string]string{"endUserId": endUserID}, nil, orEmpty(request), idempotencyKey)
+}
+
 // WalletReferrals — Referrals (invite and earn): referral codes, invites,
 // attaching a referee, funnel and lists.
 type WalletReferrals struct{ wallet *WalletClient }
@@ -713,13 +832,19 @@ func (f *WalletReferrals) SetCustomCode(ctx context.Context, endUserID string, r
 }
 
 // GetSummary — The end user's referral summary (code, invites, rewards).
-// Filters: language. (GET /end-users/:endUserId/referral)
+// rewardAvailable: the referral campaign is live and its budget is not used
+// up. Filters: language. (GET /end-users/:endUserId/referral)
 func (f *WalletReferrals) GetSummary(ctx context.Context, endUserID string, filters map[string]any) (json.RawMessage, error) {
 	return f.wallet.data(ctx, "getEndUserReferral", map[string]string{"endUserId": endUserID}, orEmpty(filters), nil, "")
 }
 
 // CreateInvite — Invites a phone number on behalf of the end user. Body:
-// phone. (POST /end-users/:endUserId/referral-invites)
+// phone; optional sendSms (true: Lunixi sends the invite SMS with the SMS
+// provider your business set up in the panel; without one, 422 and no invite
+// is recorded) and language (of the SMS text). Answer: invite and smsStatus
+// (null without sendSms, else QUEUED; the outcome arrives as
+// wallet.referral.invite_sms_sent / wallet.referral.invite_sms_failed).
+// (POST /end-users/:endUserId/referral-invites)
 func (f *WalletReferrals) CreateInvite(ctx context.Context, endUserID string, request map[string]any) (json.RawMessage, error) {
 	return f.wallet.data(ctx, "createReferralInvite", map[string]string{"endUserId": endUserID}, nil, orEmpty(request), "")
 }
@@ -935,6 +1060,14 @@ func (c *WalletCampaigns) SetStatus(ctx context.Context, campaignID string, requ
 	return c.wallet.data(ctx, "setCampaignStatus", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
 }
 
+// Resume — Resumes a paused campaign on its approved version (PAUSED to
+// ACTIVE); not a new go-live, which stays four-eyes. Refused when the end date
+// has passed (409 WALLET_CAMPAIGN_ENDS_AT_PASSED) or the budget is used up
+// (409 WALLET_CAMPAIGN_BUDGET_EXHAUSTED). (POST /campaigns/:campaignId/resume)
+func (c *WalletCampaigns) Resume(ctx context.Context, campaignID string) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "resumeCampaign", map[string]string{"campaignId": campaignID}, nil, nil, "")
+}
+
 // UpdateDisplay — Replaces what the customer sees (displayMetadata). Body:
 // displayMetadata. (PUT /campaigns/:campaignId/display)
 func (c *WalletCampaigns) UpdateDisplay(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
@@ -946,6 +1079,16 @@ func (c *WalletCampaigns) UpdateDisplay(ctx context.Context, campaignID string, 
 // /campaigns/:campaignId/engagement-settings)
 func (c *WalletCampaigns) UpdateEngagementSettings(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
 	return c.wallet.data(ctx, "updateCampaignEngagementSettings", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
+}
+
+// UpdateCouponPaymentSettings — Turns payment-time use of a coupon campaign's
+// coupons on or off, also on a live campaign. Body: usableAtPayment (bool);
+// optional minPaymentAmountMinor (positive integer string, only when on;
+// omitted = no minimum). Turning it on needs a cash reward and a named payer
+// account. Answer: campaign, couponPayment. (PUT
+// /campaigns/:campaignId/coupon-payment)
+func (c *WalletCampaigns) UpdateCouponPaymentSettings(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "updateCampaignCouponPaymentSettings", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
 }
 
 // RequestSponsorActivation — Asks the funding business to approve a
@@ -998,6 +1141,53 @@ func (c *WalletCampaigns) DecreaseSponsorBudget(ctx context.Context, campaignID 
 // (GET /campaigns/:campaignId/engagement-report)
 func (c *WalletCampaigns) GetEngagementReport(ctx context.Context, campaignID string, filters map[string]any) (json.RawMessage, error) {
 	return c.wallet.data(ctx, "getCampaignEngagementReport", map[string]string{"campaignId": campaignID}, orEmpty(filters), nil, "")
+}
+
+// RequestBudgetChange — Requests a new total budget for a live campaign you
+// fund yourself (not business-funded); another authorised person approves it
+// in the panel. Body: newBudgetMinor (positive integer string, not below spent
+// + reserved), reason (3-400 characters). Returns change. (POST
+// /campaigns/:campaignId/budget-changes)
+func (c *WalletCampaigns) RequestBudgetChange(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "requestCampaignBudgetChange", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
+}
+
+// ListBudgetChanges — Budget change requests of a campaign and their
+// decisions, newest first, as changes. Filters: status (PENDING, APPLIED,
+// REJECTED, CANCELLED), limit (1-100, default 20). (GET
+// /campaigns/:campaignId/budget-changes)
+func (c *WalletCampaigns) ListBudgetChanges(ctx context.Context, campaignID string, filters map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "listCampaignBudgetChanges", map[string]string{"campaignId": campaignID}, orEmpty(filters), nil, "")
+}
+
+// GetAnnouncement — The campaign announcement as announcement (null without
+// one) and editable. (GET /campaigns/:campaignId/announcement)
+func (c *WalletCampaigns) GetAnnouncement(ctx context.Context, campaignID string) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "getCampaignAnnouncement", map[string]string{"campaignId": campaignID}, nil, nil, "")
+}
+
+// SetAnnouncement — Saves the announcement sent once when the campaign first
+// goes live (only before that). Body: channels (1-3 of IN_APP, EMAIL, SMS),
+// audience (CAMPAIGN_ELIGIBLE or SEGMENT), segmentId (required with SEGMENT),
+// title (1-160, one line), body (1-4000; at most 320 with SMS), optional sendAt
+// (ISO 8601 with a time zone; sent at the later of first go-live and sendAt).
+// (PUT /campaigns/:campaignId/announcement)
+func (c *WalletCampaigns) SetAnnouncement(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "setCampaignAnnouncement", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
+}
+
+// RemoveAnnouncement — Removes the announcement (only before the campaign
+// first goes live). (DELETE /campaigns/:campaignId/announcement)
+func (c *WalletCampaigns) RemoveAnnouncement(ctx context.Context, campaignID string) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "removeCampaignAnnouncement", map[string]string{"campaignId": campaignID}, nil, nil, "")
+}
+
+// PreviewAnnouncement — How many consenting customers the announcement would
+// reach now: recipients, byChannel, scanned, capped. Same body as
+// SetAnnouncement; saves nothing. (POST
+// /campaigns/:campaignId/announcement/preview)
+func (c *WalletCampaigns) PreviewAnnouncement(ctx context.Context, campaignID string, request map[string]any) (json.RawMessage, error) {
+	return c.wallet.data(ctx, "previewCampaignAnnouncement", map[string]string{"campaignId": campaignID}, nil, orEmpty(request), "")
 }
 
 // ── Route invoker ────────────────────────────────────────────────────────

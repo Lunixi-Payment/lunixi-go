@@ -541,6 +541,9 @@ func apiError(r *Response) *APIError {
 	if value.Code == WalletFeeErrorBulkInsufficientFunds {
 		out.Details = safeDetails(value.Details, walletBulkInsufficientFundsDetailFields)
 	}
+	if value.Code == walletEndUserExistsCode {
+		out.Details = safeDetails(value.Details, walletEndUserExistsDetailFields)
+	}
 	return out
 }
 

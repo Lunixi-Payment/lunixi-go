@@ -19,7 +19,8 @@ var (
 // APIErrorReasonFeeRequoteRequired). Details keeps only the allow-listed
 // machine fields of the answer's details whose values are short identifiers or
 // digit strings (today: the WALLET_BULK_INSUFFICIENT_FUNDS amounts, see
-// WalletBulkInsufficientFundsDetailFields); nil otherwise.
+// WalletBulkInsufficientFundsDetailFields, and the endUserId, status and
+// matchedBy of the end user a 409 WALLET_ENDUSER_EXISTS found); nil otherwise.
 type APIError struct {
 	StatusCode int
 	Code       string
