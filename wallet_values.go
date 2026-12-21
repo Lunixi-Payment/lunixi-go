@@ -471,7 +471,7 @@ var walletRoutes = map[string]Route{
 	"listRewardAwards":         {Method: "GET", Path: "/api/v1/wallet/reward-awards", Query: []string{"campaignId", "status", "endUserId", "beneficiaryRole", "limit"}},
 	"listRewardGrants":         {Method: "GET", Path: "/api/v1/wallet/reward-grants", Query: []string{"campaignId", "endUserId", "status", "sourceKind", "limit"}},
 	"exportRewardGrants":       {Method: "GET", Path: "/api/v1/wallet/reward-grants/export", Query: []string{"from", "to", "campaignId", "limit", "cursor"}},
-	"getEarnOpportunities":     {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/earn-opportunities", Query: []string{"programId", "language"}, RequiredQuery: []string{"programId"}},
+	"getEarnOpportunities":     {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/earn-opportunities", Query: []string{"programId", "language", "merchantId"}, RequiredQuery: []string{"programId"}},
 	"listEndUserRewardHistory": {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/reward-history", Query: []string{"language", "limit", "cursor", "kinds"}},
 
 	// Promo credit, granted from a campaign budget.
@@ -530,8 +530,8 @@ var walletRoutes = map[string]Route{
 	// with the business's one-time code.
 	"listCampaignTemplates":               {Method: "GET", Path: "/api/v1/wallet/campaign-templates"},
 	"createCampaignFromTemplate":          {Method: "POST", Path: "/api/v1/wallet/campaign-templates/campaigns", Required: []string{"templateKey", "programId", "name", "asset", "rewardQuantity"}, Optional: []string{"eventTypeCode", "minAmountMinor", "rewardType", "rewardOptions", "payerType", "payerAccountRef", "totalBudgetMinor", "startsAt", "endsAt", "displayMetadata", "refereeRewardQuantity", "bonusQuantity", "tierEveryN"}},
-	"listCampaigns":                       {Method: "GET", Path: "/api/v1/wallet/campaigns", Query: []string{"programId", "kind"}},
-	"createCampaign":                      {Method: "POST", Path: "/api/v1/wallet/campaigns", Required: []string{"programId", "name", "asset"}, Optional: []string{"payerType", "payerAccountRef", "accrualTiming", "accrualDelayDays", "startsAt", "endsAt", "stackable", "priority", "exclusiveGroup", "perOperationCapMinor", "minTransactionAmountMinor", "totalBudgetMinor", "perUserCapMinor", "displayMetadata", "ruleSet", "calculatorType", "calculatorParams", "kind", "rewardForm", "rewardTransferable", "rewardExpiryDays", "rewardConfig", "rewardLimits", "reviewTimeoutHours", "reviewTimeoutAction", "budgetAlertPercent", "paidRewardOnReversal", "rewardType", "rewardOptions", "variants"}},
+	"listCampaigns":                       {Method: "GET", Path: "/api/v1/wallet/campaigns", Query: []string{"programId", "kind", "merchantId"}},
+	"createCampaign":                      {Method: "POST", Path: "/api/v1/wallet/campaigns", Required: []string{"programId", "name", "asset"}, Optional: []string{"payerType", "payerAccountRef", "accrualTiming", "accrualDelayDays", "startsAt", "endsAt", "stackable", "priority", "exclusiveGroup", "perOperationCapMinor", "minTransactionAmountMinor", "totalBudgetMinor", "perUserCapMinor", "displayMetadata", "ruleSet", "calculatorType", "calculatorParams", "kind", "rewardForm", "rewardTransferable", "rewardExpiryDays", "rewardConfig", "rewardLimits", "reviewTimeoutHours", "reviewTimeoutAction", "budgetAlertPercent", "paidRewardOnReversal", "rewardType", "rewardOptions", "variants", "ownerMerchantId"}},
 	"getCampaign":                         {Method: "GET", Path: "/api/v1/wallet/campaigns/:campaignId"},
 	"copyCampaign":                        {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/copy", Optional: []string{"name", "startsAt", "endsAt"}},
 	"createCampaignVersion":               {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/versions", Optional: []string{"ruleSet", "calculatorType", "calculatorParams", "rewardConfig"}},
