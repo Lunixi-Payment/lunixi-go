@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // WalletClient — the merchant server-to-server surface of the closed-loop
@@ -126,6 +127,10 @@ type WalletEndUsers struct{ wallet *WalletClient }
 // accountType, phone, optional externalCustomerId, kycRef, kycLevelCache,
 // displayName, corporateAccountId, defaultCurrency, customerContact). The key
 // is required.
+//
+// phone is required for PERSONAL. A BUSINESS end user may be opened without
+// it; then externalCustomerId is required, phoneMasked is null and the wallet
+// cannot be found by phone.
 //
 // customerContact {email} pins the address the customer session code goes
 // to (it cannot be changed through the API later; another address is 409
@@ -330,6 +335,28 @@ func (t *WalletTransfers) CompleteW2W(ctx context.Context, operationID string, r
 	return t.wallet.complete(ctx, "completeW2W", operationID, request, idempotencyKey)
 }
 
+// ResendW2WOtp sends the code of a wallet-to-wallet transfer again (endUserId,
+// optional otpDestination, locale; no Idempotency-Key). Only for a transfer
+// started with the merchant API that is still waiting for the code; the
+// channel and the destination stay as on the first send. Refused before
+// resendAvailableAt and after the most sends; the previous code stops
+// working. Answer: operationId, otpChannel, destinationMasked, expiresAt,
+// resendAvailableAt.
+func (t *WalletTransfers) ResendW2WOtp(ctx context.Context, operationID string, request map[string]any) (json.RawMessage, error) {
+	return t.wallet.data(ctx, "resendW2WOtp", map[string]string{"operationId": operationID}, nil, orEmpty(request), "")
+}
+
+// CancelW2W cancels a wallet-to-wallet transfer (endUserId; no
+// Idempotency-Key). Only for a transfer started with the merchant API that is
+// not completed (INITIALIZED, CHALLENGED); a completed or held one is refused
+// (WALLET_OPERATION_STATE_INVALID). The transfer becomes FAILED (failureCode
+// WALLET_TRANSFER_CANCELLED), the reserved limit is released and
+// wallet.transfer.failed is sent; no money moves. A repeat returns the same
+// answer: operationId, status, failureCode.
+func (t *WalletTransfers) CancelW2W(ctx context.Context, operationID string, request map[string]any) (json.RawMessage, error) {
+	return t.wallet.data(ctx, "cancelW2W", map[string]string{"operationId": operationID}, nil, orEmpty(request), "")
+}
+
 // QuoteW2Iban quotes a transfer to an IBAN.
 func (t *WalletTransfers) QuoteW2Iban(ctx context.Context, request map[string]any) (json.RawMessage, error) {
 	return t.wallet.data(ctx, "quoteW2Iban", nil, nil, orEmpty(request), "")
@@ -374,7 +401,10 @@ type WalletOperations struct{ wallet *WalletClient }
 
 // List lists operations. Filters: endUserId, walletAccountId, status,
 // operationType, destinationWalletAccountId, participantWalletAccountId (source OR
-// destination account, one cursor), limit, cursor.
+// destination account, one cursor), createdFrom (inclusive) / createdTo
+// (exclusive) ISO 8601, orderRefPrefix (case-sensitive, at most 128),
+// idempotencyKey (the exact key of the request that opened the operation; an
+// empty list: none yet, the request may still be running), limit, cursor.
 func (o *WalletOperations) List(ctx context.Context, filters map[string]any) (*CursorPage, error) {
 	return o.wallet.page(ctx, "listOperations", nil, orEmpty(filters))
 }
@@ -473,6 +503,17 @@ type WalletPayments struct{ wallet *WalletClient }
 // key is required.
 func (p *WalletPayments) Request(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	return p.wallet.data(ctx, "requestPayment", nil, nil, orEmpty(request), idempotencyKey)
+}
+
+// PlatformBuy starts a platform payment (POST /payments/platform/buy, key
+// permission wallet:payment:platform): the buyer pays any business wallet of
+// the program, named by the business's own customer id
+// (businessExternalCustomerId, required). The buyer is buyerExternalCustomerId,
+// buyerWalletNo or buyerPhone. Same body as Request without cashierRef (400);
+// same answer. Approve with Approve; with this permission Refund works only on
+// payments started here. The key is required.
+func (p *WalletPayments) PlatformBuy(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
+	return p.wallet.data(ctx, "requestPlatformPayment", nil, nil, orEmpty(request), idempotencyKey)
 }
 
 // Quote — Coupon / points preview at payment: coupon discount, points used and
@@ -1316,12 +1357,34 @@ func walletBody(name string, route Route, body map[string]any) (orderedObject, e
 			return nil, err
 		}
 	}
+	if name == "createEndUser" {
+		if err = walletEndUserPhone(name, plain); err != nil {
+			return nil, err
+		}
+	}
 	if slices.Contains(route.Fields(), "basketItems") {
 		if err = walletBasket(name, plain); err != nil {
 			return nil, err
 		}
 	}
 	return orderedFields(plain, route.Fields()), nil
+}
+
+// walletEndUserPhone: phone is required for PERSONAL. A BUSINESS end user may
+// be opened without it; then externalCustomerId is required (the wallet
+// cannot be found by phone).
+func walletEndUserPhone(name string, plain map[string]any) error {
+	if phone, _ := plain["phone"].(string); strings.TrimSpace(phone) != "" {
+		return nil
+	}
+	accountType, _ := plain["accountType"].(string)
+	if accountType != WalletAccountTypeBusiness {
+		return invalid(name + " requires phone for accountType " + accountType)
+	}
+	if external, _ := plain["externalCustomerId"].(string); strings.TrimSpace(external) == "" {
+		return invalid(name + " requires externalCustomerId for a BUSINESS end user without phone")
+	}
+	return nil
 }
 
 func walletRows(label string, spec NestedFields, value any) ([]any, error) {

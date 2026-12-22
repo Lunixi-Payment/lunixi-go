@@ -369,7 +369,7 @@ var walletRoutes = map[string]Route{
 	// (requires externalCustomerId and accountType PERSONAL). referralCode: the
 	// code the customer signed up with; deviceRef: your device reference for
 	// referral abuse checks.
-	"createEndUser":          {Method: "POST", Path: "/api/v1/wallet/end-users", IdempotencyKey: true, Required: []string{"programId", "accountType", "phone"}, Optional: []string{"externalCustomerId", "kycRef", "kycLevelCache", "displayName", "corporateAccountId", "defaultCurrency", "customerContact", "referralCode", "deviceRef"}},
+	"createEndUser":          {Method: "POST", Path: "/api/v1/wallet/end-users", IdempotencyKey: true, Required: []string{"programId", "accountType"}, Optional: []string{"phone", "externalCustomerId", "kycRef", "kycLevelCache", "displayName", "corporateAccountId", "defaultCurrency", "customerContact", "referralCode", "deviceRef"}},
 	"listEndUsers":           {Method: "GET", Path: "/api/v1/wallet/end-users", Query: []string{"programId", "accountType", "status", "corporateAccountId", "merchantCategoryState", "limit", "cursor"}},
 	"getEndUserByExternalId": {Method: "GET", Path: "/api/v1/wallet/end-users/by-external/:externalCustomerId", Query: []string{"programId"}},
 	"getEndUser":             {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId"},
@@ -408,6 +408,9 @@ var walletRoutes = map[string]Route{
 	"quoteW2W":    {Method: "POST", Path: "/api/v1/wallet/transfers/w2w/quote", Required: []string{"endUserId", "sourceWalletAccountId", "amount", "currency"}, Optional: []string{"destinationWalletNo", "destinationPhone", "paymentPurpose"}},
 	"initiateW2W": {Method: "POST", Path: "/api/v1/wallet/transfers/w2w", IdempotencyKey: true, Required: []string{"endUserId", "sourceWalletAccountId", "amount", "currency"}, Optional: []string{"destinationWalletNo", "destinationPhone", "paymentPurpose", "scheduleVersionId", "feeQuoteToken", "otpDestination", "otpChannel", "locale"}},
 	"completeW2W": {Method: "POST", Path: "/api/v1/wallet/transfers/w2w/:operationId/complete", IdempotencyKey: true, Required: []string{"endUserId", "operationId", "integrityHash", "nonce"}, Optional: []string{"otpCode", "trustedActionToken"}},
+	// Sends the code again: merchant-API transfers waiting for the code only; no key.
+	"resendW2WOtp": {Method: "POST", Path: "/api/v1/wallet/transfers/w2w/:operationId/otp/resend", Required: []string{"endUserId"}, Optional: []string{"otpDestination", "locale"}},
+	"cancelW2W":    {Method: "POST", Path: "/api/v1/wallet/transfers/w2w/:operationId/cancel", Required: []string{"endUserId"}},
 
 	// Transfers to an IBAN
 	"quoteW2Iban":    {Method: "POST", Path: "/api/v1/wallet/transfers/w2iban/quote", Required: []string{"endUserId", "sourceWalletAccountId", "beneficiaryName", "iban", "amount", "currency"}, Optional: []string{"bankCode", "paymentPurpose"}},
@@ -421,7 +424,7 @@ var walletRoutes = map[string]Route{
 	"getWithdrawal":          {Method: "GET", Path: "/api/v1/wallet/withdrawals/:operationId"},
 
 	// Operations
-	"listOperations":      {Method: "GET", Path: "/api/v1/wallet/operations", Query: []string{"endUserId", "walletAccountId", "status", "operationType", "destinationWalletAccountId", "participantWalletAccountId", "limit", "cursor"}},
+	"listOperations":      {Method: "GET", Path: "/api/v1/wallet/operations", Query: []string{"endUserId", "walletAccountId", "status", "operationType", "destinationWalletAccountId", "participantWalletAccountId", "createdFrom", "createdTo", "orderRefPrefix", "idempotencyKey", "limit", "cursor"}},
 	"getOperation":        {Method: "GET", Path: "/api/v1/wallet/operations/:operationId"},
 	"getOperationReceipt": {Method: "GET", Path: "/api/v1/wallet/operations/:operationId/receipt"},
 
@@ -433,6 +436,8 @@ var walletRoutes = map[string]Route{
 
 	// Payments to the merchant (payment request, payment code)
 	"requestPayment": {Method: "POST", Path: "/api/v1/wallet/payments/buy", IdempotencyKey: true, Required: []string{"amount", "currency", "paymentPurpose", "basketItems"}, Optional: []string{"buyerWalletNo", "buyerPhone", "orderRef", "cashierRef", "otpDestination", "otpChannel", "locale", "orderDescription", "couponCode", "pointsToUse"}},
+	// Platform payment (wallet:payment:platform): no cashierRef, no businessAccountId.
+	"requestPlatformPayment": {Method: "POST", Path: "/api/v1/wallet/payments/platform/buy", IdempotencyKey: true, Required: []string{"amount", "currency", "paymentPurpose", "basketItems", "businessExternalCustomerId"}, Optional: []string{"buyerWalletNo", "buyerPhone", "buyerExternalCustomerId", "orderRef", "otpDestination", "otpChannel", "locale", "orderDescription", "couponCode", "pointsToUse"}},
 	// Coupon / points preview at payment: reserves nothing; fees and tax are not part of it.
 	"quotePaymentDiscount":  {Method: "POST", Path: "/api/v1/wallet/payments/quote", Required: []string{"amount", "currency"}, Optional: []string{"buyerWalletNo", "buyerPhone", "couponCode", "pointsToUse"}},
 	"approvePayment":        {Method: "POST", Path: "/api/v1/wallet/payments/:operationId/approve", IdempotencyKey: true, Required: []string{"buyerEndUserId", "integrityHash", "nonce"}, Optional: []string{"otpCode", "trustedActionToken"}},

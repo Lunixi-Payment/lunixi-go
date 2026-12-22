@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +35,51 @@ func TestWalletCreateEndUserSendsRouteFieldsInOrder(t *testing.T) {
 	}
 	if want := `{"programId":"prg-1","accountType":"PERSONAL","phone":"+905551112233","displayName":"Ada"}`; string(sent[0].Body) != want {
 		t.Fatalf("body %s", sent[0].Body)
+	}
+}
+
+func TestWalletBusinessEndUserWithoutPhoneCancelAndOperationLookup(t *testing.T) {
+	client, requests := newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 200, `{"success":true,"data":{"operationId":"op-1","status":"FAILED","failureCode":"WALLET_TRANSFER_CANCELLED"}}`)
+	})
+	ctx := context.Background()
+	if _, err := client.Wallet.EndUsers.Create(ctx, map[string]any{"programId": "prg-1", "accountType": WalletAccountTypeBusiness, "externalCustomerId": "biz-1"}, testWalletKey); err != nil {
+		t.Fatal(err)
+	}
+	data, err := client.Wallet.Transfers.CancelW2W(ctx, "op-1", map[string]any{"endUserId": "eu-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"failureCode":"WALLET_TRANSFER_CANCELLED"`) {
+		t.Fatalf("data %s", data)
+	}
+	if _, err := client.Wallet.Operations.List(ctx, map[string]any{"createdFrom": "2026-12-22T00:00:00Z", "orderRefPrefix": "TABLE-12-", "idempotencyKey": "ord-1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, refused := range []map[string]any{
+		{"programId": "prg-1", "accountType": WalletAccountTypePersonal, "externalCustomerId": "cust-1"},
+		{"programId": "prg-1", "accountType": WalletAccountTypeBusiness},
+	} {
+		if _, err := client.Wallet.EndUsers.Create(ctx, refused, testWalletKey); err == nil {
+			t.Fatalf("%v must be refused", refused)
+		}
+	}
+	sent := requests()
+	if len(sent) != 3 {
+		t.Fatalf("requests %+v", sent)
+	}
+	if want := `{"programId":"prg-1","accountType":"BUSINESS","externalCustomerId":"biz-1"}`; string(sent[0].Body) != want {
+		t.Fatalf("body %s", sent[0].Body)
+	}
+	if sent[1].Method != "POST" || sent[1].URI != "/api/v1/wallet/transfers/w2w/op-1/cancel" || sent[1].Key != "" || string(sent[1].Body) != `{"endUserId":"eu-1"}` {
+		t.Fatalf("cancel %+v", sent[1])
+	}
+	query, err := url.ParseQuery(strings.SplitN(sent[2].URI, "?", 2)[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if query.Get("createdFrom") != "2026-12-22T00:00:00Z" || query.Get("orderRefPrefix") != "TABLE-12-" || query.Get("idempotencyKey") != "ord-1" {
+		t.Fatalf("query %s", sent[2].URI)
 	}
 }
 
