@@ -382,6 +382,13 @@ var walletRoutes = map[string]Route{
 	"getLimits":              {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/limits", Query: []string{"operationType", "currency"}},
 	"createWallet":           {Method: "POST", Path: "/api/v1/wallet/end-users/:endUserId/wallets", IdempotencyKey: true, Optional: []string{"name", "currencies"}},
 
+	// Funding cards: the buyer and billing address as on a card top-up;
+	// returnUrl https only, at most 2048, no fragment.
+	"startFundingCardSetup": {Method: "POST", Path: "/api/v1/wallet/end-users/:endUserId/funding-cards/setup", IdempotencyKey: true, Required: []string{"buyer", "billingAddress"}, Optional: []string{"returnUrl", "shippingAddress"}},
+	"getFundingCardSetup":   {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/funding-cards/setups/:setupId"},
+	"listFundingCards":      {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/funding-cards"},
+	"deleteFundingCard":     {Method: "DELETE", Path: "/api/v1/wallet/end-users/:endUserId/funding-cards/:cardId"},
+
 	// Wallets and accounts
 	"createWalletAccount": {Method: "POST", Path: "/api/v1/wallet/wallets/:walletId/accounts", IdempotencyKey: true, Required: []string{"currency"}},
 	"lookupWallet":        {Method: "POST", Path: "/api/v1/wallet/wallets/lookup", Optional: []string{"programId", "phone", "walletNo"}},
@@ -429,19 +436,23 @@ var walletRoutes = map[string]Route{
 	"getOperationReceipt": {Method: "GET", Path: "/api/v1/wallet/operations/:operationId/receipt"},
 
 	// Top-ups
-	"startCardTopup": {Method: "POST", Path: "/api/v1/wallet/topups/card", IdempotencyKey: true, Required: []string{"creditWalletAccountId", "amount", "currency", "buyer", "billingAddress"}, Optional: []string{"fundingMerchantId", "savedCardUserKey", "savedCardToken", "savedConsumerToken", "savedPublicCardStorageToken", "returnUrl", "shippingAddress"}},
+	"startCardTopup": {Method: "POST", Path: "/api/v1/wallet/topups/card", IdempotencyKey: true, Required: []string{"creditWalletAccountId", "amount", "currency", "buyer", "billingAddress"}, Optional: []string{"fundingMerchantId", "savedCardUserKey", "savedCardToken", "savedConsumerToken", "savedPublicCardStorageToken", "returnUrl", "shippingAddress", "paymentMethods"}},
 	"getTopup":       {Method: "GET", Path: "/api/v1/wallet/topups/:operationId"},
 	"refundTopup":    {Method: "POST", Path: "/api/v1/wallet/topups/:operationId/refund", Required: []string{"reason", "requesterPrincipal", "approverPrincipal"}},
 	"agentTopup":     {Method: "POST", Path: "/api/v1/wallet/agent-topups", IdempotencyKey: true, Required: []string{"agentId", "creditWalletAccountId", "amount", "currency"}},
 
 	// Payments to the merchant (payment request, payment code)
-	"requestPayment": {Method: "POST", Path: "/api/v1/wallet/payments/buy", IdempotencyKey: true, Required: []string{"amount", "currency", "paymentPurpose", "basketItems"}, Optional: []string{"buyerWalletNo", "buyerPhone", "orderRef", "cashierRef", "otpDestination", "otpChannel", "locale", "orderDescription", "couponCode", "pointsToUse"}},
+	"requestPayment": {Method: "POST", Path: "/api/v1/wallet/payments/buy", IdempotencyKey: true, Required: []string{"amount", "currency", "paymentPurpose", "basketItems"}, Optional: []string{"buyerWalletNo", "buyerPhone", "orderRef", "cashierRef", "otpDestination", "otpChannel", "locale", "orderDescription", "couponCode", "pointsToUse", "priceQuoteId"}},
 	// Platform payment (wallet:payment:platform): no cashierRef, no businessAccountId.
-	"requestPlatformPayment": {Method: "POST", Path: "/api/v1/wallet/payments/platform/buy", IdempotencyKey: true, Required: []string{"amount", "currency", "paymentPurpose", "basketItems", "businessExternalCustomerId"}, Optional: []string{"buyerWalletNo", "buyerPhone", "buyerExternalCustomerId", "orderRef", "otpDestination", "otpChannel", "locale", "orderDescription", "couponCode", "pointsToUse"}},
+	"requestPlatformPayment": {Method: "POST", Path: "/api/v1/wallet/payments/platform/buy", IdempotencyKey: true, Required: []string{"amount", "currency", "paymentPurpose", "basketItems", "businessExternalCustomerId"}, Optional: []string{"buyerWalletNo", "buyerPhone", "buyerExternalCustomerId", "orderRef", "otpDestination", "otpChannel", "locale", "orderDescription", "couponCode", "pointsToUse", "priceQuoteId"}},
 	// Coupon / points preview at payment: reserves nothing; fees and tax are not part of it.
-	"quotePaymentDiscount":  {Method: "POST", Path: "/api/v1/wallet/payments/quote", Required: []string{"amount", "currency"}, Optional: []string{"buyerWalletNo", "buyerPhone", "couponCode", "pointsToUse"}},
+	"quotePaymentDiscount": {Method: "POST", Path: "/api/v1/wallet/payments/quote", Required: []string{"amount", "currency"}, Optional: []string{"buyerWalletNo", "buyerPhone", "couponCode", "pointsToUse"}},
+	// Instant discount at the till (INSTANT campaigns): the basket rules of
+	// requestPayment; no businessAccountId; the payment code is only read.
+	// quoteId (2 minutes, single use) goes back as priceQuoteId.
+	"priceBasket":           {Method: "POST", Path: "/api/v1/wallet/baskets/price", Required: []string{"amount", "currency", "basketItems"}, Optional: []string{"buyerWalletNo", "buyerPhone", "paymentCode", "orderDescription"}},
 	"approvePayment":        {Method: "POST", Path: "/api/v1/wallet/payments/:operationId/approve", IdempotencyKey: true, Required: []string{"buyerEndUserId", "integrityHash", "nonce"}, Optional: []string{"otpCode", "trustedActionToken"}},
-	"collectByCode":         {Method: "POST", Path: "/api/v1/wallet/collect", IdempotencyKey: true, Required: []string{"code", "amount", "currency", "basketItems"}, Optional: []string{"orderRef", "paymentPurpose", "locale", "orderDescription", "couponCode"}},
+	"collectByCode":         {Method: "POST", Path: "/api/v1/wallet/collect", IdempotencyKey: true, Required: []string{"code", "amount", "currency", "basketItems"}, Optional: []string{"orderRef", "paymentPurpose", "locale", "orderDescription", "couponCode", "priceQuoteId"}},
 	"getPayment":            {Method: "GET", Path: "/api/v1/wallet/payments/:operationId"},
 	"refundPayment":         {Method: "POST", Path: "/api/v1/wallet/payments/:operationId/refund", IdempotencyKey: true, Optional: []string{"amount", "currency", "orderRef", "reason", "items"}},
 	"getBusinessCommission": {Method: "GET", Path: "/api/v1/wallet/business-accounts/:businessAccountId/commission"},
@@ -512,14 +523,19 @@ var walletRoutes = map[string]Route{
 	"getReferral":             {Method: "GET", Path: "/api/v1/wallet/referrals/:referralId"},
 
 	// Coupons.
-	"redeemCoupon":          {Method: "POST", Path: "/api/v1/wallet/coupons/redeem", IdempotencyKey: true, Required: []string{"programId", "endUserId"}, Optional: []string{"couponCode", "qrPayload", "channel", "requestRef"}},
+	"redeemCoupon": {Method: "POST", Path: "/api/v1/wallet/coupons/redeem", IdempotencyKey: true, Required: []string{"programId", "endUserId"}, Optional: []string{"couponCode", "qrPayload", "channel", "requestRef"}},
+	// "Get the code" (wallet:reward:event): the same requestRef returns the same code.
+	"claimCouponCode":       {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/claim-code", Required: []string{"programId", "endUserId"}, Optional: []string{"requestRef", "language"}},
 	"listEndUserCoupons":    {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/coupons", Query: []string{"programId", "language"}, RequiredQuery: []string{"programId"}},
 	"createCouponCode":      {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/coupon-codes", Required: []string{"code"}, Optional: []string{"maxRedemptions", "validFrom", "validUntil"}},
 	"generateCouponCodes":   {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/coupon-codes/generate", IdempotencyKey: true, Required: []string{"count"}, Optional: []string{"length", "prefix", "validFrom", "validUntil"}},
 	"listCouponCodes":       {Method: "GET", Path: "/api/v1/wallet/campaigns/:campaignId/coupon-codes", Query: []string{"status", "batchId", "beforeId", "limit"}},
 	"setCouponCodeStatus":   {Method: "POST", Path: "/api/v1/wallet/coupon-codes/:couponCodeId/status", Required: []string{"status"}},
 	"getCouponCodeQr":       {Method: "GET", Path: "/api/v1/wallet/coupon-codes/:couponCodeId/qr"},
-	"listCouponRedemptions": {Method: "GET", Path: "/api/v1/wallet/coupon-redemptions", Query: []string{"campaignId", "endUserId", "status", "limit"}},
+	"listCouponRedemptions": {Method: "GET", Path: "/api/v1/wallet/coupon-redemptions", Query: []string{"campaignId", "endUserId", "status", "limit", "channel"}},
+	// Partner coupons (wallet:coupon:partner, a key bound to the partner in the panel).
+	"verifyPartnerCoupon": {Method: "POST", Path: "/api/v1/wallet/coupons/partner/verify", Required: []string{"programId", "couponCode"}},
+	"redeemPartnerCoupon": {Method: "POST", Path: "/api/v1/wallet/coupons/partner/redeem", IdempotencyKey: true, Required: []string{"programId", "couponCode"}, Optional: []string{"partnerReference"}},
 
 	// Quests.
 	"listEndUserQuests": {Method: "GET", Path: "/api/v1/wallet/end-users/:endUserId/quests", Query: []string{"programId", "language"}, RequiredQuery: []string{"programId"}},
@@ -534,13 +550,13 @@ var walletRoutes = map[string]Route{
 	// stays in the panel (four eyes); a business-funded budget is confirmed
 	// with the business's one-time code.
 	"listCampaignTemplates":               {Method: "GET", Path: "/api/v1/wallet/campaign-templates"},
-	"createCampaignFromTemplate":          {Method: "POST", Path: "/api/v1/wallet/campaign-templates/campaigns", Required: []string{"templateKey", "programId", "name", "asset", "rewardQuantity"}, Optional: []string{"eventTypeCode", "minAmountMinor", "rewardType", "rewardOptions", "payerType", "payerAccountRef", "totalBudgetMinor", "startsAt", "endsAt", "displayMetadata", "refereeRewardQuantity", "bonusQuantity", "tierEveryN"}},
+	"createCampaignFromTemplate":          {Method: "POST", Path: "/api/v1/wallet/campaign-templates/campaigns", Required: []string{"templateKey", "programId", "name", "asset", "rewardQuantity"}, Optional: []string{"eventTypeCode", "minAmountMinor", "rewardType", "rewardOptions", "payerType", "payerAccountRef", "totalBudgetMinor", "startsAt", "endsAt", "displayMetadata", "refereeRewardQuantity", "bonusQuantity", "tierEveryN", "basketMatch", "rewardBasketMatch"}},
 	"listCampaigns":                       {Method: "GET", Path: "/api/v1/wallet/campaigns", Query: []string{"programId", "kind", "merchantId"}},
-	"createCampaign":                      {Method: "POST", Path: "/api/v1/wallet/campaigns", Required: []string{"programId", "name", "asset"}, Optional: []string{"payerType", "payerAccountRef", "accrualTiming", "accrualDelayDays", "startsAt", "endsAt", "stackable", "priority", "exclusiveGroup", "perOperationCapMinor", "minTransactionAmountMinor", "totalBudgetMinor", "perUserCapMinor", "displayMetadata", "ruleSet", "calculatorType", "calculatorParams", "kind", "rewardForm", "rewardTransferable", "rewardExpiryDays", "rewardConfig", "rewardLimits", "reviewTimeoutHours", "reviewTimeoutAction", "budgetAlertPercent", "paidRewardOnReversal", "rewardType", "rewardOptions", "variants", "ownerMerchantId"}},
+	"createCampaign":                      {Method: "POST", Path: "/api/v1/wallet/campaigns", Required: []string{"programId", "name", "asset"}, Optional: []string{"payerType", "payerAccountRef", "accrualTiming", "accrualDelayDays", "startsAt", "endsAt", "stackable", "priority", "exclusiveGroup", "perOperationCapMinor", "minTransactionAmountMinor", "totalBudgetMinor", "perUserCapMinor", "displayMetadata", "ruleSet", "calculatorType", "calculatorParams", "kind", "rewardForm", "rewardTransferable", "rewardExpiryDays", "rewardConfig", "rewardLimits", "reviewTimeoutHours", "reviewTimeoutAction", "budgetAlertPercent", "paidRewardOnReversal", "rewardType", "rewardOptions", "variants", "ownerMerchantId", "rewardSpendScope", "applyMode", "redemptionChannel", "partnerName"}},
 	"getCampaign":                         {Method: "GET", Path: "/api/v1/wallet/campaigns/:campaignId"},
 	"copyCampaign":                        {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/copy", Optional: []string{"name", "startsAt", "endsAt"}},
-	"createCampaignVersion":               {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/versions", Optional: []string{"ruleSet", "calculatorType", "calculatorParams", "rewardConfig"}},
-	"updateCampaignVersion":               {Method: "PATCH", Path: "/api/v1/wallet/campaign-versions/:versionId", Optional: []string{"ruleSet", "calculatorType", "calculatorParams", "rewardConfig"}},
+	"createCampaignVersion":               {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/versions", Optional: []string{"ruleSet", "calculatorType", "calculatorParams", "rewardConfig", "rewardSpendScope", "applyMode"}},
+	"updateCampaignVersion":               {Method: "PATCH", Path: "/api/v1/wallet/campaign-versions/:versionId", Optional: []string{"ruleSet", "calculatorType", "calculatorParams", "rewardConfig", "rewardSpendScope", "applyMode"}},
 	"submitCampaignVersion":               {Method: "POST", Path: "/api/v1/wallet/campaign-versions/:versionId/submit"},
 	"setCampaignStatus":                   {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/status", Required: []string{"targetStatus"}},
 	"resumeCampaign":                      {Method: "POST", Path: "/api/v1/wallet/campaigns/:campaignId/resume"},
@@ -893,6 +909,139 @@ func WalletBulkTargetTypes() []string {
 // WalletCorporateAccountStatuses lists the corporate account statuses in wire order.
 func WalletCorporateAccountStatuses() []string {
 	return []string{WalletCorporateAccountStatusActive, WalletCorporateAccountStatusArchived}
+}
+
+// calculatorType of a campaign. nth_item_discount {nth 2..100, bps 1..10000,
+// repeat?, pick? CHEAPEST|MOST_EXPENSIVE, capMinor?}, fixed_price
+// {priceMinor, quantity 1..100, repeat?, capMinor?} and bundle {trigger,
+// reward, rewardPriceMinor, maxPerBasket 1..100, capMinor?} read the basket
+// (CASHBACK only).
+const (
+	WalletCampaignCalculatorTypeFixedAmount     = "fixed_amount"
+	WalletCampaignCalculatorTypePercentage      = "percentage"
+	WalletCampaignCalculatorTypeTiered          = "tiered"
+	WalletCampaignCalculatorTypeMultiplier      = "multiplier"
+	WalletCampaignCalculatorTypeFeeBased        = "fee_based"
+	WalletCampaignCalculatorTypeProgressive     = "progressive"
+	WalletCampaignCalculatorTypeNthItemDiscount = "nth_item_discount"
+	WalletCampaignCalculatorTypeFixedPrice      = "fixed_price"
+	WalletCampaignCalculatorTypeBundle          = "bundle"
+)
+
+// WalletCampaignCalculatorTypes lists the campaign calculator types in wire order.
+func WalletCampaignCalculatorTypes() []string {
+	return []string{
+		WalletCampaignCalculatorTypeFixedAmount, WalletCampaignCalculatorTypePercentage, WalletCampaignCalculatorTypeTiered,
+		WalletCampaignCalculatorTypeMultiplier, WalletCampaignCalculatorTypeFeeBased, WalletCampaignCalculatorTypeProgressive,
+		WalletCampaignCalculatorTypeNthItemDiscount, WalletCampaignCalculatorTypeFixedPrice, WalletCampaignCalculatorTypeBundle,
+	}
+}
+
+// applyMode of a campaign: CASHBACK (default, after the payment) or INSTANT
+// (at the till, before the payment: Payments.PriceBasket → priceQuoteId; a
+// CASHBACK cash campaign with an amount or basket calculator, wallet payments
+// only).
+const (
+	WalletCampaignApplyModeCashback = "CASHBACK"
+	WalletCampaignApplyModeInstant  = "INSTANT"
+)
+
+// WalletCampaignApplyModes lists the campaign apply modes in wire order.
+func WalletCampaignApplyModes() []string {
+	return []string{WalletCampaignApplyModeCashback, WalletCampaignApplyModeInstant}
+}
+
+// redemptionChannel of a COUPON campaign, fixed at creation: WALLET (default)
+// or PARTNER (a partner redeems the code with its own key; partnerName, at
+// most 80, is then required).
+const (
+	WalletCouponRedemptionChannelWallet  = "WALLET"
+	WalletCouponRedemptionChannelPartner = "PARTNER"
+)
+
+// WalletCouponRedemptionChannels lists the coupon redemption channels in wire order.
+func WalletCouponRedemptionChannels() []string {
+	return []string{WalletCouponRedemptionChannelWallet, WalletCouponRedemptionChannelPartner}
+}
+
+// coupon.status of a partner coupon check or redemption.
+const (
+	WalletPartnerCouponStatusValid      = "VALID"
+	WalletPartnerCouponStatusRedeemed   = "REDEEMED"
+	WalletPartnerCouponStatusExpired    = "EXPIRED"
+	WalletPartnerCouponStatusInactive   = "INACTIVE"
+	WalletPartnerCouponStatusNotClaimed = "NOT_CLAIMED"
+)
+
+// WalletPartnerCouponStatuses lists the partner coupon statuses in wire order.
+func WalletPartnerCouponStatuses() []string {
+	return []string{
+		WalletPartnerCouponStatusValid, WalletPartnerCouponStatusRedeemed, WalletPartnerCouponStatusExpired,
+		WalletPartnerCouponStatusInactive, WalletPartnerCouponStatusNotClaimed,
+	}
+}
+
+// status of a funding card setup.
+const (
+	WalletFundingCardSetupStatusPending   = "PENDING"
+	WalletFundingCardSetupStatusCompleted = "COMPLETED"
+	WalletFundingCardSetupStatusFailed    = "FAILED"
+)
+
+// WalletFundingCardSetupStatuses lists the funding card setup statuses in wire order.
+func WalletFundingCardSetupStatuses() []string {
+	return []string{WalletFundingCardSetupStatusPending, WalletFundingCardSetupStatusCompleted, WalletFundingCardSetupStatusFailed}
+}
+
+// failureReason of a FAILED funding card setup (also reason of
+// wallet.funding_card.failed).
+const (
+	WalletFundingCardFailureReasonCardVerificationFailed = "CARD_VERIFICATION_FAILED"
+	WalletFundingCardFailureReasonExpired                = "EXPIRED"
+	WalletFundingCardFailureReasonCardNotSaved           = "CARD_NOT_SAVED"
+	WalletFundingCardFailureReasonCardStorageDisabled    = "CARD_STORAGE_DISABLED"
+)
+
+// WalletFundingCardFailureReasons lists the funding card failure reasons in wire order.
+func WalletFundingCardFailureReasons() []string {
+	return []string{
+		WalletFundingCardFailureReasonCardVerificationFailed, WalletFundingCardFailureReasonExpired,
+		WalletFundingCardFailureReasonCardNotSaved, WalletFundingCardFailureReasonCardStorageDisabled,
+	}
+}
+
+// paymentMethods of a card top-up: the methods the top-up form offers. It
+// only narrows the program's form setting; a method the program does not
+// offer is 400.
+const (
+	WalletTopupFormMethodCard         = "CARD"
+	WalletTopupFormMethodBankTransfer = "BANK_TRANSFER"
+	WalletTopupFormMethodOpenBanking  = "OPEN_BANKING"
+	WalletTopupFormMethodShoppingLoan = "SHOPPING_LOAN"
+)
+
+// WalletTopupFormMethods lists the top-up form methods in wire order.
+func WalletTopupFormMethods() []string {
+	return []string{WalletTopupFormMethodCard, WalletTopupFormMethodBankTransfer, WalletTopupFormMethodOpenBanking, WalletTopupFormMethodShoppingLoan}
+}
+
+// Refusals of a payment that carries priceQuoteId: 422 Invalid, 410 Expired
+// (2 minutes), 409 Used (single use), 409 Mismatch (another customer,
+// terminal, basket or amount), 404 NotFound. Price the basket again.
+const (
+	WalletPriceQuoteErrorInvalid  = "WALLET_PRICE_QUOTE_INVALID"
+	WalletPriceQuoteErrorExpired  = "WALLET_PRICE_QUOTE_EXPIRED"
+	WalletPriceQuoteErrorUsed     = "WALLET_PRICE_QUOTE_USED"
+	WalletPriceQuoteErrorMismatch = "WALLET_PRICE_QUOTE_MISMATCH"
+	WalletPriceQuoteErrorNotFound = "WALLET_PRICE_QUOTE_NOT_FOUND"
+)
+
+// WalletPriceQuoteErrorCodes lists the price quote error codes.
+func WalletPriceQuoteErrorCodes() []string {
+	return []string{
+		WalletPriceQuoteErrorInvalid, WalletPriceQuoteErrorExpired, WalletPriceQuoteErrorUsed,
+		WalletPriceQuoteErrorMismatch, WalletPriceQuoteErrorNotFound,
+	}
 }
 
 const walletBase = "/api/v1/wallet"

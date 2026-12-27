@@ -76,8 +76,12 @@ var walletPortalRoutes = map[string]Route{
 	"startOperationStepUp":  {Method: "POST", Path: walletPortalBase + "/me/operations/:operationId/step-up", IdempotencyKey: true, Required: []string{"password"}, Optional: []string{"locale"}},
 	"verifyOperationStepUp": {Method: "POST", Path: walletPortalBase + "/me/operations/:operationId/step-up/verify", Required: []string{"challengeId", "code"}},
 
-	// Pay a scanned QR (amount only for a static QR)
-	"payQr":         {Method: "POST", Path: walletPortalBase + "/me/qr/pay", IdempotencyKey: true, Required: []string{"payload", "sourceWalletAccountId"}, Optional: []string{"amount", "locale"}},
+	// Pay a scanned QR (amount only for a static QR; priceQuoteId: the
+	// quoteId of priceQrPay)
+	"payQr": {Method: "POST", Path: walletPortalBase + "/me/qr/pay", IdempotencyKey: true, Required: []string{"payload", "sourceWalletAccountId"}, Optional: []string{"amount", "locale", "priceQuoteId"}},
+	// Instant discount offer for a business dynamic QR (a printed static QR is
+	// refused); no key.
+	"priceQrPay":    {Method: "POST", Path: walletPortalBase + "/me/qr/pay/price", Required: []string{"payload", "sourceWalletAccountId"}},
 	"completeQrPay": {Method: "POST", Path: walletPortalBase + "/me/qr/pay/:qrId/complete", IdempotencyKey: true, Required: []string{"operationId", "integrityHash", "nonce"}, Optional: []string{"otpCode", "trustedActionToken"}},
 
 	// Payment code shown at the till
@@ -162,7 +166,8 @@ var walletPortalRules = map[string]map[string]fieldRule{
 	"completeW2W":           {"integrityHash": walletPortalText(128), "nonce": walletPortalText(64), "otpCode": walletPortalText(16), "trustedActionToken": walletPortalText(2048)},
 	"startOperationStepUp":  {"password": {min: 1, max: 256}, "locale": walletPortalText(8)},
 	"verifyOperationStepUp": {"challengeId": walletPortalUUID, "code": {pattern: walletPortalActionCodeRegex}},
-	"payQr":                 {"payload": walletPortalText(2048), "sourceWalletAccountId": walletPortalUUID, "locale": walletPortalText(8)},
+	"payQr":                 {"payload": walletPortalText(2048), "sourceWalletAccountId": walletPortalUUID, "locale": walletPortalText(8), "priceQuoteId": walletPortalText(128)},
+	"priceQrPay":            {"payload": walletPortalText(2048), "sourceWalletAccountId": walletPortalUUID},
 	"completeQrPay":         {"operationId": walletPortalUUID, "integrityHash": walletPortalText(256), "nonce": walletPortalText(128), "otpCode": walletPortalText(16), "trustedActionToken": walletPortalText(2048)},
 	"mintPaymentCode":       {"currency": walletPortalCurrency},
 	"getLoyaltyBalance":     {"loyaltyProgramId": walletPortalUUID, "lotLimit": {integer: &integerRule{min: 1, max: 500}}},

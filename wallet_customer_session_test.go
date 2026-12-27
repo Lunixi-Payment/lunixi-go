@@ -132,8 +132,8 @@ func csBearer(call csCall) string { return strings.TrimPrefix(call.Auth, "Bearer
 
 func TestWalletCustomerSessionRoutesMatchTheContract(t *testing.T) {
 	routes := WalletRoutes()
-	if len(routes) != 151 {
-		t.Fatalf("wallet routes %d, want 151", len(routes))
+	if len(routes) != 159 {
+		t.Fatalf("wallet routes %d, want 159", len(routes))
 	}
 	start := routes["startCustomerSession"]
 	if start.Method != "POST" || start.Path != "/api/v1/wallet/customer-sessions" || start.KeyRule() != "required" ||
@@ -178,8 +178,8 @@ func TestWalletCustomerSessionRoutesMatchTheContract(t *testing.T) {
 
 func TestWalletPortalRoutesNeverTakeAnEndUserOrAChannel(t *testing.T) {
 	routes := WalletPortalRoutes()
-	if len(routes) != 32 {
-		t.Fatalf("portal routes %d, want 32", len(routes))
+	if len(routes) != 33 {
+		t.Fatalf("portal routes %d, want 33", len(routes))
 	}
 	for name, route := range routes {
 		if !strings.HasPrefix(route.Path, "/api/portal/v1/wallet/") {
@@ -529,6 +529,9 @@ func csPortalInvocations() map[string]func(*WalletPortalClient) error {
 		"payQr": func(p *WalletPortalClient) error {
 			return do(p.PayQR(ctx, map[string]any{"payload": "LNX1|P2P_STATIC|TRY|sig", "sourceWalletAccountId": csAccount, "amount": "7500"}, "qr-pay-1"))
 		},
+		"priceQrPay": func(p *WalletPortalClient) error {
+			return do(p.PriceQRPay(ctx, map[string]any{"payload": "LNX1|MERCHANT_DYNAMIC|TRY|sig", "sourceWalletAccountId": csAccount}))
+		},
 		"completeQrPay": func(p *WalletPortalClient) error {
 			return do(p.CompleteQRPay(ctx, csQR, map[string]any{"operationId": csOperation, "integrityHash": hash, "nonce": nonce, "otpCode": "123456"}, "qr-complete-1"))
 		},
@@ -561,6 +564,46 @@ func csPortalInvocations() map[string]func(*WalletPortalClient) error {
 		"completeEmailChange": func(p *WalletPortalClient) error {
 			return do(p.CompleteEmailChange(ctx, csChange, map[string]any{"code": "654321", "locale": "tr"}))
 		},
+	}
+}
+
+func TestWalletPortalDynamicQRIsPricedWithoutAKeyAndPaidWithTheQuote(t *testing.T) {
+	client, calls, _ := newSessionClient(t, 0, nil)
+	portal := csPortal(t, client, NewInMemoryWalletCustomerTokenStore())
+	ctx := context.Background()
+	if _, err := portal.SaveSession(ctx, csIssued(1, 900)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := portal.PriceQRPay(ctx, map[string]any{"payload": "LNX1|MERCHANT_DYNAMIC|TRY|sig", "sourceWalletAccountId": csAccount}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := portal.PayQR(ctx, map[string]any{"payload": "LNX1|MERCHANT_DYNAMIC|TRY|sig", "sourceWalletAccountId": csAccount, "priceQuoteId": "q-1"}, "qr-pay-2"); err != nil {
+		t.Fatal(err)
+	}
+	for name, refused := range map[string]func() error{
+		"bad account": func() error {
+			_, err := portal.PriceQRPay(ctx, map[string]any{"payload": "LNX1|MERCHANT_DYNAMIC|TRY|sig", "sourceWalletAccountId": "not-a-uuid"})
+			return err
+		},
+		"long quote": func() error {
+			_, err := portal.PayQR(ctx, map[string]any{"payload": "LNX1|MERCHANT_DYNAMIC|TRY|sig", "sourceWalletAccountId": csAccount, "priceQuoteId": strings.Repeat("q", 129)}, "qr-pay-3")
+			return err
+		},
+	} {
+		if err := refused(); !errors.Is(err, ErrConfiguration) {
+			t.Fatalf("%s: want ErrConfiguration, got %v", name, err)
+		}
+	}
+	sent := calls()
+	if len(sent) != 2 {
+		t.Fatalf("calls %+v", sent)
+	}
+	if sent[0].Method != "POST" || sent[0].URI != "/api/portal/v1/wallet/me/qr/pay/price" || sent[0].Key != "" ||
+		!strings.HasSuffix(string(sent[0].Body), `"sourceWalletAccountId":"`+csAccount+`"}`) {
+		t.Fatalf("price %+v", sent[0])
+	}
+	if sent[1].URI != "/api/portal/v1/wallet/me/qr/pay" || !strings.HasSuffix(string(sent[1].Body), `,"priceQuoteId":"q-1"}`) {
+		t.Fatalf("pay %+v", sent[1])
 	}
 }
 

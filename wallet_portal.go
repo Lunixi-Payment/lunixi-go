@@ -267,9 +267,20 @@ func (p *WalletPortalClient) VerifyOperationStepUp(ctx context.Context, operatio
 // ── QR payment ─────────────────────────────────────────────────────────
 
 // PayQR pays a scanned QR (payload, sourceWalletAccountId, optional amount
-// for a static QR only, locale). The key is required.
+// for a static QR only, locale, priceQuoteId — the quoteId of PriceQRPay, at
+// most 128). The key is required.
 func (p *WalletPortalClient) PayQR(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	return p.data(ctx, "payQr", nil, nil, orEmpty(request), idempotencyKey)
+}
+
+// PriceQRPay asks for the instant discount offer of a business dynamic QR
+// before paying it (POST /me/qr/pay/price: payload, sourceWalletAccountId); a
+// printed static QR is refused. The answer has the shape of the merchant
+// Payments.PriceBasket (quoteId, currency, amount, discountTotal,
+// payableAmount, expiresAt, discounts); send quoteId to PayQR as
+// priceQuoteId. The route takes no Idempotency-Key.
+func (p *WalletPortalClient) PriceQRPay(ctx context.Context, request map[string]any) (json.RawMessage, error) {
+	return p.data(ctx, "priceQrPay", nil, nil, orEmpty(request), "")
 }
 
 // CompleteQRPay commits a QR payment: operationId, integrityHash and nonce

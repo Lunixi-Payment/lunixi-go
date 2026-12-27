@@ -83,6 +83,195 @@ func TestWalletBusinessEndUserWithoutPhoneCancelAndOperationLookup(t *testing.T)
 	}
 }
 
+func TestWalletBasketIsPricedWithoutAKeyAndThePaymentCarriesTheQuote(t *testing.T) {
+	client, requests := newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 200, `{"success":true,"data":{"quoteId":"q-1"}}`)
+	})
+	ctx := context.Background()
+	data, err := client.Wallet.Payments.PriceBasket(ctx, map[string]any{"amount": "4990", "currency": "TRY", "basketItems": walletTestBasket(), "buyerWalletNo": "5001234567"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != `{"quoteId":"q-1"}` {
+		t.Fatalf("data %s", data)
+	}
+	if _, err := client.Wallet.Payments.Request(ctx, map[string]any{"amount": "4990", "currency": "TRY", "paymentPurpose": "ORDER", "basketItems": walletTestBasket(), "buyerWalletNo": "5001234567", "priceQuoteId": "q-1"}, testWalletKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Wallet.Payments.Collect(ctx, map[string]any{"code": "123456789012", "amount": "4990", "currency": "TRY", "basketItems": walletTestBasket(), "priceQuoteId": "q-1"}, testWalletKey); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]map[string]any{
+		"no basket":           {"amount": "4990", "currency": "TRY"},
+		"total mismatch":      {"amount": "4991", "currency": "TRY", "basketItems": walletTestBasket()},
+		"business account id": {"amount": "4990", "currency": "TRY", "basketItems": walletTestBasket(), "businessAccountId": "ba-1"},
+	} {
+		if _, err := client.Wallet.Payments.PriceBasket(ctx, body); !errors.Is(err, ErrConfiguration) {
+			t.Fatalf("%s: want ErrConfiguration, got %v", name, err)
+		}
+	}
+	sent := requests()
+	if len(sent) != 3 {
+		t.Fatalf("requests %+v", sent)
+	}
+	if sent[0].Method != "POST" || sent[0].URI != "/api/v1/wallet/baskets/price" || sent[0].Key != "" {
+		t.Fatalf("price %+v", sent[0])
+	}
+	if want := `{"amount":"4990","currency":"TRY","basketItems":` + walletTestBasketJSON + `,"buyerWalletNo":"5001234567"}`; string(sent[0].Body) != want {
+		t.Fatalf("price body %s", sent[0].Body)
+	}
+	for _, paid := range sent[1:] {
+		if !strings.HasSuffix(string(paid.Body), `,"priceQuoteId":"q-1"}`) {
+			t.Fatalf("payment body %s", paid.Body)
+		}
+	}
+	if !slices.Equal(WalletPriceQuoteErrorCodes(), []string{"WALLET_PRICE_QUOTE_INVALID", "WALLET_PRICE_QUOTE_EXPIRED", "WALLET_PRICE_QUOTE_USED", "WALLET_PRICE_QUOTE_MISMATCH", "WALLET_PRICE_QUOTE_NOT_FOUND"}) {
+		t.Fatal("price quote error codes")
+	}
+}
+
+func TestWalletFundingCardsAreSetUpListedAndDeleted(t *testing.T) {
+	client, requests := newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 200, `{"success":true,"data":{"setupId":"fcs-1","status":"PENDING"}}`)
+	})
+	ctx := context.Background()
+	endUsers := client.Wallet.EndUsers
+	if _, err := endUsers.StartFundingCardSetup(ctx, "eu-1", map[string]any{"buyer": testBuyer(), "billingAddress": testAddress(), "returnUrl": "https://shop.example/cards"}, "fc-setup-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := endUsers.GetFundingCardSetup(ctx, "eu-1", "fcs-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := endUsers.ListFundingCards(ctx, "eu-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := endUsers.DeleteFundingCard(ctx, "eu-1", "card-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := endUsers.StartFundingCardSetup(ctx, "eu-1", map[string]any{"buyer": testBuyer()}, "fc-setup-2"); !errors.Is(err, ErrConfiguration) {
+		t.Fatalf("missing billing address: %v", err)
+	}
+	if _, err := endUsers.StartFundingCardSetup(ctx, "eu-1", map[string]any{"buyer": testBuyer(), "billingAddress": testAddress()}, ""); !errors.Is(err, ErrConfiguration) {
+		t.Fatalf("missing key: %v", err)
+	}
+	sent := requests()
+	got := make([]string, 0, len(sent))
+	for _, r := range sent {
+		got = append(got, r.Method+" "+r.URI)
+	}
+	want := []string{
+		"POST /api/v1/wallet/end-users/eu-1/funding-cards/setup",
+		"GET /api/v1/wallet/end-users/eu-1/funding-cards/setups/fcs-1",
+		"GET /api/v1/wallet/end-users/eu-1/funding-cards",
+		"DELETE /api/v1/wallet/end-users/eu-1/funding-cards/card-1",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("requests %v", got)
+	}
+	if sent[0].Key != "fc-setup-1" || !strings.Contains(string(sent[0].Body), `"returnUrl":"https://shop.example/cards"`) {
+		t.Fatalf("setup %+v", sent[0])
+	}
+	for _, r := range sent[1:] {
+		if r.Key != "" || len(r.Body) != 0 {
+			t.Fatalf("%s %s: key %q body %s", r.Method, r.URI, r.Key, r.Body)
+		}
+	}
+	if !slices.Equal(WalletFundingCardFailureReasons(), []string{"CARD_VERIFICATION_FAILED", "EXPIRED", "CARD_NOT_SAVED", "CARD_STORAGE_DISABLED"}) ||
+		!slices.Equal(WalletFundingCardSetupStatuses(), []string{"PENDING", "COMPLETED", "FAILED"}) {
+		t.Fatal("funding card values")
+	}
+}
+
+func TestWalletCouponCodesAreClaimedAndPartnerCouponsCheckedAndRedeemed(t *testing.T) {
+	client, requests := newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 200, `{"success":true,"data":{"coupon":null}}`)
+	})
+	ctx := context.Background()
+	coupons := client.Wallet.Coupons
+	if _, err := coupons.ClaimCode(ctx, "cmp-1", map[string]any{"programId": "prg-1", "endUserId": "eu-1", "requestRef": "claim-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coupons.VerifyPartner(ctx, map[string]any{"programId": "prg-1", "couponCode": "AB12-CD34"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coupons.RedeemPartner(ctx, map[string]any{"programId": "prg-1", "couponCode": "AB12-CD34", "partnerReference": "order-1"}, "partner-redeem-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coupons.ListRedemptions(ctx, map[string]any{"channel": "PARTNER"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coupons.RedeemPartner(ctx, map[string]any{"programId": "prg-1", "couponCode": "AB12-CD34"}, ""); !errors.Is(err, ErrConfiguration) {
+		t.Fatalf("missing key: %v", err)
+	}
+	sent := requests()
+	if len(sent) != 4 {
+		t.Fatalf("requests %+v", sent)
+	}
+	if sent[0].Method != "POST" || sent[0].URI != "/api/v1/wallet/campaigns/cmp-1/claim-code" || sent[0].Key != "" ||
+		string(sent[0].Body) != `{"programId":"prg-1","endUserId":"eu-1","requestRef":"claim-1"}` {
+		t.Fatalf("claim %+v", sent[0])
+	}
+	if sent[1].URI != "/api/v1/wallet/coupons/partner/verify" || sent[1].Key != "" {
+		t.Fatalf("verify %+v", sent[1])
+	}
+	if sent[2].URI != "/api/v1/wallet/coupons/partner/redeem" || sent[2].Key != "partner-redeem-1" ||
+		string(sent[2].Body) != `{"programId":"prg-1","couponCode":"AB12-CD34","partnerReference":"order-1"}` {
+		t.Fatalf("redeem %+v", sent[2])
+	}
+	if sent[3].Method != "GET" || sent[3].URI != "/api/v1/wallet/coupon-redemptions?channel=PARTNER" {
+		t.Fatalf("redemptions %+v", sent[3])
+	}
+	if !slices.Equal(WalletPartnerCouponStatuses(), []string{"VALID", "REDEEMED", "EXPIRED", "INACTIVE", "NOT_CLAIMED"}) {
+		t.Fatal("partner coupon statuses")
+	}
+}
+
+func TestWalletTopupFormMethodsAndCampaignApplyModeScopeAndChannelAreSent(t *testing.T) {
+	client, requests := newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 200, `{"success":true,"data":{}}`)
+	})
+	ctx := context.Background()
+	if _, err := client.Wallet.Topups.StartCard(ctx, map[string]any{
+		"creditWalletAccountId": "wa-1", "amount": "25000", "currency": "TRY", "buyer": testBuyer(), "billingAddress": testAddress(),
+		"paymentMethods": []string{WalletTopupFormMethodCard, WalletTopupFormMethodBankTransfer},
+	}, testWalletKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Wallet.Campaigns.Create(ctx, map[string]any{
+		"programId": "prg-1", "name": "Till discount", "asset": "TRY", "calculatorType": WalletCampaignCalculatorTypeNthItemDiscount,
+		"rewardSpendScope": map[string]any{"categories": []string{"Food"}}, "applyMode": WalletCampaignApplyModeInstant,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Wallet.Campaigns.Create(ctx, map[string]any{
+		"programId": "prg-1", "name": "Partner coupon", "asset": "TRY", "kind": "COUPON",
+		"redemptionChannel": WalletCouponRedemptionChannelPartner, "partnerName": "Partner Cafe",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sent := requests()
+	if len(sent) != 3 {
+		t.Fatalf("requests %+v", sent)
+	}
+	if !strings.HasSuffix(string(sent[0].Body), `,"paymentMethods":["CARD","BANK_TRANSFER"]}`) {
+		t.Fatalf("top-up body %s", sent[0].Body)
+	}
+	for _, part := range []string{`"calculatorType":"nth_item_discount"`, `"rewardSpendScope":{"categories":["Food"]}`, `"applyMode":"INSTANT"`} {
+		if !strings.Contains(string(sent[1].Body), part) {
+			t.Fatalf("campaign body %s lacks %s", sent[1].Body, part)
+		}
+	}
+	if !strings.Contains(string(sent[2].Body), `"redemptionChannel":"PARTNER"`) || !strings.Contains(string(sent[2].Body), `"partnerName":"Partner Cafe"`) {
+		t.Fatalf("coupon campaign body %s", sent[2].Body)
+	}
+	if !slices.Equal(WalletCampaignCalculatorTypes(), []string{"fixed_amount", "percentage", "tiered", "multiplier", "fee_based", "progressive", "nth_item_discount", "fixed_price", "bundle"}) ||
+		!slices.Equal(WalletCampaignApplyModes(), []string{"CASHBACK", "INSTANT"}) ||
+		!slices.Equal(WalletCouponRedemptionChannels(), []string{"WALLET", "PARTNER"}) ||
+		!slices.Equal(WalletTopupFormMethods(), []string{"CARD", "BANK_TRANSFER", "OPEN_BANKING", "SHOPPING_LOAN"}) {
+		t.Fatal("campaign and top-up values")
+	}
+}
+
 func TestWalletRefusesBeforeSending(t *testing.T) {
 	transfer := func() map[string]any {
 		return map[string]any{"endUserId": "eu-1", "sourceWalletAccountId": "wa-1", "amount": "12550", "currency": "TRY"}
