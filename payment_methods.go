@@ -98,7 +98,7 @@ var (
 var directMethodPaymentFieldsWithoutBlocks = []string{
 	"paymentMethod", "amount", "currency", "orderId", "paymentChannel", "paymentGroup", "callbackUrl", "locale",
 	"description", "customerId", "preauth", "buyer", "shippingAddress", "billingAddress", "basketItems", "card",
-	"installment", "installmentQuoteToken", "force3D", "cardRewardSelection", "routing", "metadata",
+	"installment", "installmentQuoteToken", "force3D", "cardRewardSelection", "methodFeeQuoteToken", "routing", "metadata",
 }
 
 var methodBlockFields = []string{"mobileBilling", "wallet", "promissoryNote", "mealCard", "openBanking", "shoppingLoan", "bankTransfer"}
@@ -376,6 +376,11 @@ func validateDirectMethodPayment(body []byte) error {
 			return invalid("paymentMethod " + method + " cannot be paid through direct/payment yet; ListPaymentMethods lists the methods that can")
 		}
 	}
+	if present(payload, "methodFeeQuoteToken") {
+		if err = validateMethodFeeQuoteToken(payload["methodFeeQuoteToken"], method, "methodFeeQuoteToken"); err != nil {
+			return err
+		}
+	}
 	for _, field := range methodBlockFields {
 		if field != own && present(payload, field) {
 			return invalid("paymentMethod " + method + " takes only the " + own + " block; " + field + " must not be sent")
@@ -426,6 +431,19 @@ func validateDirectMethodPayment(body []byte) error {
 				return invalid(field + " must be a boolean")
 			}
 		}
+	}
+	return nil
+}
+
+// validateMethodFeeQuoteToken checks a buyer fee quote token: text of at most
+// 2048 characters, never with a card.
+func validateMethodFeeQuoteToken(value any, method, path string) error {
+	if method == PaymentMethodCard {
+		return invalid(path + " cannot be sent with a card payment")
+	}
+	token, ok := value.(string)
+	if !ok || strings.TrimSpace(token) == "" || len(token) > 2048 {
+		return invalid(path + " must be a non-empty string of at most 2048 characters")
 	}
 	return nil
 }

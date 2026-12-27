@@ -106,7 +106,7 @@ func TestPaymentMethodConstantsMatchReference(t *testing.T) {
 		t.Fatal("MethodBlockFields exposed shared state")
 	}
 	fields := DirectMethodPaymentFields()
-	if len(fields) != 29 || !slices.Contains(fields, "bankTransfer") || !slices.Contains(fields, "card") || slices.Contains(fields, "price") {
+	if len(fields) != 30 || !slices.Contains(fields, "bankTransfer") || !slices.Contains(fields, "card") || slices.Contains(fields, "price") {
 		t.Fatalf("direct fields %v", fields)
 	}
 	if !slices.Equal(CardOnlyFields(), []string{"card", "installment", "installmentQuoteToken", "force3D", "cardRewardSelection"}) {
@@ -508,4 +508,25 @@ func TestCardRewardsSignedReadsAndStringMoney(t *testing.T) {
 	if len(calls()) != 2 {
 		t.Fatal("invalid request reached transport")
 	}
+}
+
+func TestMethodFeeQuoteTokenAndPricedMethods(t *testing.T) {
+	client, requests := newRecordingClient(t, nil)
+	ctx := context.Background()
+	if _, e := client.Payments.ListPaymentMethodsWithPricing(ctx, "MOBILE_BILLING", "100000", "TRY"); e != nil {
+		t.Fatal(e)
+	}
+	_, e := client.Payments.ListPaymentMethodsWithPricing(ctx, "", "0", "TRY")
+	mustReject(t, "zero amount", e)
+	_, e = client.Payments.ListPaymentMethodsWithPricing(ctx, "", "100000", "try")
+	mustReject(t, "lowercase currency", e)
+	if sent := requests(); len(sent) != 1 || sent[0].URI != "/api/v1/payments/methods?amount=100000&currency=TRY&paymentMethod=MOBILE_BILLING" {
+		t.Fatalf("unexpected requests %+v", sent)
+	}
+	body, e := NewDirectMethodPaymentRequest("100000", "TRY", "ORDER-1").WithMethodFields(PaymentMethodMobileBilling, "", nil).WithMethodFeeQuoteToken("quote-1").Body()
+	if e != nil || body["methodFeeQuoteToken"] != "quote-1" || body["amount"] != "100000" {
+		t.Fatalf("%v %v", body, e)
+	}
+	_, e = NewDirectMethodPaymentRequest("100000", "TRY", "ORDER-1").WithCard(map[string]any{"cardToken": "t"}).WithMethodFeeQuoteToken("quote-1").Body()
+	mustReject(t, "card with a fee quote", e)
 }

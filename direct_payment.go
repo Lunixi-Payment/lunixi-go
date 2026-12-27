@@ -26,6 +26,7 @@ type DirectMethodPaymentRequest struct {
 	plan                      map[string]any
 	installment               *int
 	installmentQuoteToken     string
+	methodFeeQuoteToken       string
 	force3D, preauth          *bool
 	callbackURL, locale       string
 	description, customerID   string
@@ -158,8 +159,19 @@ func (r *DirectMethodPaymentRequest) WithCard(card map[string]any) *DirectMethod
 	return r
 }
 
-// WithForce3D is card only; true charges with 3D Secure and the response
-// carries a REDIRECT action.
+// WithMethodFeeQuoteToken is for any method other than card: the method's
+// pricing.quoteToken from ListPaymentMethodsWithPricing for this amount and
+// currency, required when the method has pricing. amount stays the sale amount
+// and the buyer pays pricing.chargeAmount. A missing, expired or outdated quote
+// is a 409 payment.method_fee.* with the current price in details.pricing.
+func (r *DirectMethodPaymentRequest) WithMethodFeeQuoteToken(quoteToken string) *DirectMethodPaymentRequest {
+	if err := validateMethodFeeQuoteToken(quoteToken, "", "methodFeeQuoteToken"); err != nil {
+		return r.fail(err)
+	}
+	r.methodFeeQuoteToken = quoteToken
+	return r
+}
+
 // WithCardRewardSelection attaches the buyer-approved reward amount.
 func (r *DirectMethodPaymentRequest) WithCardRewardSelection(selectionID, amountMinor string) *DirectMethodPaymentRequest {
 	if !validMinor(amountMinor, true, false) || len(selectionID) != 36 {
@@ -169,6 +181,8 @@ func (r *DirectMethodPaymentRequest) WithCardRewardSelection(selectionID, amount
 	return r
 }
 
+// WithForce3D is card only; true charges with 3D Secure and the response
+// carries a REDIRECT action.
 func (r *DirectMethodPaymentRequest) WithForce3D(value bool) *DirectMethodPaymentRequest {
 	r.force3D = &value
 	return r
@@ -298,6 +312,9 @@ func (r *DirectMethodPaymentRequest) Body() (map[string]any, error) {
 	if r.method != PaymentMethodCard && (r.installment != nil || r.installmentQuoteToken != "" || r.force3D != nil) {
 		return nil, invalid("installment, installmentQuoteToken and force3D can only be sent with a card payment (WithCard)")
 	}
+	if r.method == PaymentMethodCard && r.methodFeeQuoteToken != "" {
+		return nil, invalid("methodFeeQuoteToken cannot be sent with a card payment")
+	}
 	block := maps.Clone(r.block)
 	if r.method == PaymentMethodPromissoryNote {
 		if r.plan != nil {
@@ -337,6 +354,7 @@ func (r *DirectMethodPaymentRequest) Body() (map[string]any, error) {
 		body["cardRewardSelection"] = maps.Clone(r.rewardSelection)
 	}
 	set("installmentQuoteToken", r.installmentQuoteToken)
+	set("methodFeeQuoteToken", r.methodFeeQuoteToken)
 	set("callbackUrl", r.callbackURL)
 	set("locale", r.locale)
 	set("description", r.description)
@@ -412,6 +430,29 @@ func (p *PaymentClient) ListPaymentMethods(ctx context.Context, paymentMethod st
 		return nil, err
 	}
 	return p.client.Do(ctx, Request{Method: "GET", Path: "/api/v1/payments/methods", Query: url.Values{"paymentMethod": {code}}})
+}
+
+// ListPaymentMethodsWithPricing is ListPaymentMethods for a sale amount
+// (positive minor-unit text) and its currency: a method whose fee you pass on to
+// the buyer carries pricing. Show pricing.chargeAmount to the buyer and send
+// pricing.quoteToken with WithMethodFeeQuoteToken. paymentMethod "" lists every
+// method.
+func (p *PaymentClient) ListPaymentMethodsWithPricing(ctx context.Context, paymentMethod, amount, currency string) (*Response, error) {
+	if !positiveMoney(amount) {
+		return nil, invalid("amount must be positive integer minor units within JSON safe range")
+	}
+	if !currencyPattern.MatchString(currency) {
+		return nil, invalid("currency must be a three-letter code")
+	}
+	query := url.Values{"amount": {amount}, "currency": {currency}}
+	if paymentMethod != "" {
+		code, err := NormalizePaymentMethod(paymentMethod)
+		if err != nil {
+			return nil, err
+		}
+		query.Set("paymentMethod", code)
+	}
+	return p.client.Do(ctx, Request{Method: "GET", Path: "/api/v1/payments/methods", Query: query})
 }
 
 // PaymentActionConfirmRequest is the body of ConfirmPaymentAction: the

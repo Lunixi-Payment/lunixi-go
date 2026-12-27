@@ -57,7 +57,7 @@ var splitLegBlockFields = []string{"mobileBilling", "wallet", "promissoryNote"}
 
 var splitPaymentFields = []string{"totalAmount", "currency", "ownerRef", "legs", "orderId", "ownerScope", "callbackUrl", "buyer", "billingAddress", "shippingAddress", "basketItems"}
 
-var splitPaymentLegFields = []string{"paymentMethod", "cardToken", "card", "cardRewardSelection", "amount", "force3D", "installment", "installmentQuoteToken", "routing", "mobileBilling", "wallet", "promissoryNote"}
+var splitPaymentLegFields = []string{"paymentMethod", "cardToken", "card", "cardRewardSelection", "amount", "force3D", "installment", "installmentQuoteToken", "methodFeeQuoteToken", "routing", "mobileBilling", "wallet", "promissoryNote"}
 
 var splitCardLegOnlyFields = []string{"cardToken", "card", "cardRewardSelection", "force3D", "installmentQuoteToken"}
 
@@ -132,6 +132,9 @@ func validateSplitLegs(raw []byte) error {
 					return invalid(path + " is a card leg and cannot carry the " + block + " block")
 				}
 			}
+			if present(leg, "methodFeeQuoteToken") {
+				return invalid(path + ": methodFeeQuoteToken cannot be sent with a card leg")
+			}
 			if present(leg, "cardRewardSelection") {
 				selection, ok := leg["cardRewardSelection"].(map[string]any)
 				id, _ := selection["selectionId"].(string)
@@ -190,6 +193,11 @@ func validateMethodLeg(leg map[string]any, method, path string) error {
 	for _, field := range splitCardLegOnlyFields {
 		if present(leg, field) {
 			return invalid(path + ": " + field + " can only be sent with a card leg")
+		}
+	}
+	if present(leg, "methodFeeQuoteToken") {
+		if err = validateMethodFeeQuoteToken(leg["methodFeeQuoteToken"], code, path+".methodFeeQuoteToken"); err != nil {
+			return err
 		}
 	}
 	if present(leg, "installment") {
