@@ -479,11 +479,25 @@ type WalletTopups struct{ wallet *WalletClient }
 //
 // paymentMethods (at most 16 of WalletTopupFormMethods) only narrows the
 // program's top-up form setting; a method the program does not offer is 400.
+//
+// fundingCardId pays with a saved funding card of the credited account's
+// owner (EndUsers.ListFundingCards): not with the saved* fields (400
+// WALLET_VALIDATION), the key also needs wallet:enduser:manage (403), an
+// unknown or removed card is 404 WALLET_NOT_FOUND. endUserId names the owner
+// (another end user is 400). A new card always goes through 3-D Secure; a
+// saved funding card may be 2D when the POS limits allow it. force3D: true
+// forces 3-D Secure (false: 400). On the form path the answer also carries
+// checkoutToken (the form session), checkoutTokenExpiresAt (ISO-8601; start a
+// new top-up after it), threeDsRequired (true: send the card to
+// payments/form/3d, false: payments/form/2d) and cvcRequired (ask for the CVC
+// unless it is false).
 func (t *WalletTopups) StartCard(ctx context.Context, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	return t.wallet.data(ctx, "startCardTopup", nil, nil, orEmpty(request), idempotencyKey)
 }
 
-// Get reads a top-up: {operation, history}.
+// Get reads a top-up: {operation, history}. A refused top-up carries the
+// bank's reason as operation.declineCode (a normalized key such as
+// INSUFFICIENT_FUNDS; null otherwise); failureCode stays as it was.
 func (t *WalletTopups) Get(ctx context.Context, operationID string) (json.RawMessage, error) {
 	return t.wallet.data(ctx, "getTopup", map[string]string{"operationId": operationID}, nil, nil, "")
 }
@@ -502,6 +516,24 @@ func (t *WalletTopups) Agent(ctx context.Context, request map[string]any, idempo
 	return t.wallet.data(ctx, "agentTopup", nil, nil, orEmpty(request), idempotencyKey)
 }
 
+// GetMethods reads the top-up methods of a program: {topupMethods,
+// topupFormMethods}. topupMethods are the methods StartMethod opens
+// (OPEN_BANKING, REQUEST_TO_PAY, SHOPPING_LOAN; empty when none);
+// topupFormMethods the methods the card top-up form opens
+// (WalletTopupFormMethods; ["CARD"] without a setting). (GET
+// /programs/:programId/topup-methods)
+func (t *WalletTopups) GetMethods(ctx context.Context, programID string) (json.RawMessage, error) {
+	return t.wallet.data(ctx, "getProgramTopupMethods", map[string]string{"programId": programID}, nil, nil, "")
+}
+
+// ListMethodBanks lists the banks the customer can choose for a method
+// top-up: {items: [{bankCode, bankName}]}, empty when the program does not
+// offer the method. Filters: programId, method (both required). (GET
+// /topups/method/banks)
+func (t *WalletTopups) ListMethodBanks(ctx context.Context, filters map[string]any) (json.RawMessage, error) {
+	return t.wallet.data(ctx, "listMethodTopupBanks", nil, orEmpty(filters), nil, "")
+}
+
 // StartMethod — Starts a top-up by open banking, request-to-pay or shopping
 // loan (method). Body: method, creditWalletAccountId, amount, currency;
 // optional returnUrl, bankCode, iban, accountHolderName, buyer,
@@ -517,14 +549,26 @@ func (t *WalletTopups) StartLoanVerification(ctx context.Context, operationID st
 	return t.wallet.data(ctx, "startLoanTopupVerification", map[string]string{"operationId": operationID}, nil, orEmpty(request), "")
 }
 
+// ResendLoanVerification — Shopping-loan top-up: sends the started
+// verification's code again, no body: {verificationId, maskedPhone,
+// expiresAt, resendAvailableAt}. Within 60 seconds 429 WALLET_OTP_COOLDOWN
+// (details.retryAfterSeconds); after five codes 429 WALLET_OTP_RESEND_LIMIT.
+// (POST /topups/:operationId/loan/verification/resend)
+func (t *WalletTopups) ResendLoanVerification(ctx context.Context, operationID string) (json.RawMessage, error) {
+	return t.wallet.data(ctx, "resendLoanTopupVerification", map[string]string{"operationId": operationID}, nil, nil, "")
+}
+
 // GetLoanOffers — Shopping-loan top-up: the loan offers after the code. Body:
 // verificationId, code. (POST /topups/:operationId/loan/offers)
 func (t *WalletTopups) GetLoanOffers(ctx context.Context, operationID string, request map[string]any) (json.RawMessage, error) {
 	return t.wallet.data(ctx, "getLoanTopupOffers", map[string]string{"operationId": operationID}, nil, orEmpty(request), "")
 }
 
-// StartLoan — Shopping-loan top-up: starts the chosen offer. Body: offerId.
-// The key is required. (POST /topups/:operationId/loan/start)
+// StartLoan — Shopping-loan top-up: starts the chosen offer. Body: offerId;
+// optional consent ({textId, version, acceptedAt}: the consent text the
+// customer accepted, acceptedAt ISO-8601 with a time zone). The key is
+// required. Errors of the loan steps: WalletLoanTopupErrorCodes. (POST
+// /topups/:operationId/loan/start)
 func (t *WalletTopups) StartLoan(ctx context.Context, operationID string, request map[string]any, idempotencyKey string) (json.RawMessage, error) {
 	return t.wallet.data(ctx, "startLoanTopupOffer", map[string]string{"operationId": operationID}, nil, orEmpty(request), idempotencyKey)
 }

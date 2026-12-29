@@ -436,7 +436,7 @@ var walletRoutes = map[string]Route{
 	"getOperationReceipt": {Method: "GET", Path: "/api/v1/wallet/operations/:operationId/receipt"},
 
 	// Top-ups
-	"startCardTopup": {Method: "POST", Path: "/api/v1/wallet/topups/card", IdempotencyKey: true, Required: []string{"creditWalletAccountId", "amount", "currency", "buyer", "billingAddress"}, Optional: []string{"fundingMerchantId", "savedCardUserKey", "savedCardToken", "savedConsumerToken", "savedPublicCardStorageToken", "returnUrl", "shippingAddress", "paymentMethods"}},
+	"startCardTopup": {Method: "POST", Path: "/api/v1/wallet/topups/card", IdempotencyKey: true, Required: []string{"creditWalletAccountId", "amount", "currency", "buyer", "billingAddress"}, Optional: []string{"fundingMerchantId", "savedCardUserKey", "savedCardToken", "savedConsumerToken", "savedPublicCardStorageToken", "returnUrl", "shippingAddress", "paymentMethods", "fundingCardId", "endUserId", "force3D"}},
 	"getTopup":       {Method: "GET", Path: "/api/v1/wallet/topups/:operationId"},
 	"refundTopup":    {Method: "POST", Path: "/api/v1/wallet/topups/:operationId/refund", Required: []string{"reason", "requesterPrincipal", "approverPrincipal"}},
 	"agentTopup":     {Method: "POST", Path: "/api/v1/wallet/agent-topups", IdempotencyKey: true, Required: []string{"agentId", "creditWalletAccountId", "amount", "currency"}},
@@ -586,10 +586,13 @@ var walletRoutes = map[string]Route{
 
 	// Top-up by open banking / request-to-pay / shopping loan (method); the
 	// loan steps follow the operation the method top-up returned.
-	"startMethodTopup":           {Method: "POST", Path: "/api/v1/wallet/topups/method", IdempotencyKey: true, Required: []string{"method", "creditWalletAccountId", "amount", "currency"}, Optional: []string{"returnUrl", "bankCode", "iban", "accountHolderName", "buyer", "billingAddress", "shippingAddress"}},
-	"startLoanTopupVerification": {Method: "POST", Path: "/api/v1/wallet/topups/:operationId/loan/verification", Required: []string{"identityNumber", "birthDate", "phone"}},
-	"getLoanTopupOffers":         {Method: "POST", Path: "/api/v1/wallet/topups/:operationId/loan/offers", Required: []string{"verificationId", "code"}},
-	"startLoanTopupOffer":        {Method: "POST", Path: "/api/v1/wallet/topups/:operationId/loan/start", IdempotencyKey: true, Required: []string{"offerId"}},
+	"getProgramTopupMethods":      {Method: "GET", Path: "/api/v1/wallet/programs/:programId/topup-methods"},
+	"listMethodTopupBanks":        {Method: "GET", Path: "/api/v1/wallet/topups/method/banks", Query: []string{"programId", "method"}, RequiredQuery: []string{"programId", "method"}},
+	"startMethodTopup":            {Method: "POST", Path: "/api/v1/wallet/topups/method", IdempotencyKey: true, Required: []string{"method", "creditWalletAccountId", "amount", "currency"}, Optional: []string{"returnUrl", "bankCode", "iban", "accountHolderName", "buyer", "billingAddress", "shippingAddress"}},
+	"startLoanTopupVerification":  {Method: "POST", Path: "/api/v1/wallet/topups/:operationId/loan/verification", Required: []string{"identityNumber", "birthDate", "phone"}},
+	"resendLoanTopupVerification": {Method: "POST", Path: "/api/v1/wallet/topups/:operationId/loan/verification/resend"},
+	"getLoanTopupOffers":          {Method: "POST", Path: "/api/v1/wallet/topups/:operationId/loan/offers", Required: []string{"verificationId", "code"}},
+	"startLoanTopupOffer":         {Method: "POST", Path: "/api/v1/wallet/topups/:operationId/loan/start", IdempotencyKey: true, Required: []string{"offerId"}, Optional: []string{"consent"}},
 
 	// Merchant-vouched customer session (permission
 	// wallet:customer-session:create). No end-user id, identity id, tenant,
@@ -1023,6 +1026,35 @@ const (
 // WalletTopupFormMethods lists the top-up form methods in wire order.
 func WalletTopupFormMethods() []string {
 	return []string{WalletTopupFormMethodCard, WalletTopupFormMethodBankTransfer, WalletTopupFormMethodOpenBanking, WalletTopupFormMethodShoppingLoan}
+}
+
+// Error codes of the shopping-loan top-up steps (loan/verification,
+// loan/verification/resend, loan/offers, loan/start): 422 CodeInvalid
+// (details.attemptsRemaining), 429 OtpMaxAttempts, 410 OtpExpired, 404
+// OtpNotFound, 429 OtpCooldown (details.retryAfterSeconds), 429
+// OtpResendLimit, 422 ApplicantInvalid (details.field), 422 NotEligible, 409
+// OperationStateInvalid, 503 PaymentUnavailable.
+const (
+	WalletLoanTopupErrorCodeInvalid           = "WALLET_LOAN_CODE_INVALID"
+	WalletLoanTopupErrorOtpMaxAttempts        = "WALLET_OTP_MAX_ATTEMPTS"
+	WalletLoanTopupErrorOtpExpired            = "WALLET_OTP_EXPIRED"
+	WalletLoanTopupErrorOtpNotFound           = "WALLET_OTP_NOT_FOUND"
+	WalletLoanTopupErrorOtpCooldown           = "WALLET_OTP_COOLDOWN"
+	WalletLoanTopupErrorOtpResendLimit        = "WALLET_OTP_RESEND_LIMIT"
+	WalletLoanTopupErrorApplicantInvalid      = "WALLET_LOAN_APPLICANT_INVALID"
+	WalletLoanTopupErrorNotEligible           = "WALLET_LOAN_NOT_ELIGIBLE"
+	WalletLoanTopupErrorOperationStateInvalid = "WALLET_OPERATION_STATE_INVALID"
+	WalletLoanTopupErrorPaymentUnavailable    = "WALLET_PAYMENT_UNAVAILABLE"
+)
+
+// WalletLoanTopupErrorCodes lists the shopping-loan top-up error codes.
+func WalletLoanTopupErrorCodes() []string {
+	return []string{
+		WalletLoanTopupErrorCodeInvalid, WalletLoanTopupErrorOtpMaxAttempts, WalletLoanTopupErrorOtpExpired,
+		WalletLoanTopupErrorOtpNotFound, WalletLoanTopupErrorOtpCooldown, WalletLoanTopupErrorOtpResendLimit,
+		WalletLoanTopupErrorApplicantInvalid, WalletLoanTopupErrorNotEligible,
+		WalletLoanTopupErrorOperationStateInvalid, WalletLoanTopupErrorPaymentUnavailable,
+	}
 }
 
 // Refusals of a payment that carries priceQuoteId: 422 Invalid, 410 Expired

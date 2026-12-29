@@ -132,8 +132,8 @@ func csBearer(call csCall) string { return strings.TrimPrefix(call.Auth, "Bearer
 
 func TestWalletCustomerSessionRoutesMatchTheContract(t *testing.T) {
 	routes := WalletRoutes()
-	if len(routes) != 159 {
-		t.Fatalf("wallet routes %d, want 159", len(routes))
+	if len(routes) != 162 {
+		t.Fatalf("wallet routes %d, want 162", len(routes))
 	}
 	start := routes["startCustomerSession"]
 	if start.Method != "POST" || start.Path != "/api/v1/wallet/customer-sessions" || start.KeyRule() != "required" ||

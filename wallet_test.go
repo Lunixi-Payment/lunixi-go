@@ -272,6 +272,59 @@ func TestWalletTopupFormMethodsAndCampaignApplyModeScopeAndChannelAreSent(t *tes
 	}
 }
 
+func TestWalletTopupMethodsBanksLoanResendAndConsent(t *testing.T) {
+	client, requests := newProductClient(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		productJSON(w, 200, `{"success":true,"data":{}}`)
+	})
+	ctx := context.Background()
+	topups := client.Wallet.Topups
+	if _, err := topups.GetMethods(ctx, "prg-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := topups.ListMethodBanks(ctx, map[string]any{"programId": "prg-1", "method": "OPEN_BANKING"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := topups.ResendLoanVerification(ctx, "op-1"); err != nil {
+		t.Fatal(err)
+	}
+	consent := map[string]any{"textId": "loan-consent-tr", "version": "2026-12-01", "acceptedAt": "2026-12-27T10:15:00Z"}
+	if _, err := topups.StartLoan(ctx, "op-1", map[string]any{"offerId": "offer-1", "consent": consent}, testWalletKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := topups.StartCard(ctx, map[string]any{
+		"creditWalletAccountId": "wa-1", "amount": "25000", "currency": "TRY", "buyer": testBuyer(), "billingAddress": testAddress(),
+		"fundingCardId": "fc-1", "endUserId": "eu-1",
+	}, testWalletKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := topups.ListMethodBanks(ctx, map[string]any{"programId": "prg-1"}); err == nil {
+		t.Fatal("method banks without method was sent")
+	}
+	sent := requests()
+	if len(sent) != 5 {
+		t.Fatalf("requests %+v", sent)
+	}
+	if sent[0].Method != "GET" || sent[0].URI != "/api/v1/wallet/programs/prg-1/topup-methods" {
+		t.Fatalf("topup methods %+v", sent[0])
+	}
+	if sent[1].Method != "GET" || !strings.HasPrefix(sent[1].URI, "/api/v1/wallet/topups/method/banks?") ||
+		!strings.Contains(sent[1].URI, "method=OPEN_BANKING") || !strings.Contains(sent[1].URI, "programId=prg-1") {
+		t.Fatalf("method banks %+v", sent[1])
+	}
+	if sent[2].Method != "POST" || sent[2].URI != "/api/v1/wallet/topups/op-1/loan/verification/resend" || sent[2].Key != "" {
+		t.Fatalf("loan resend %+v", sent[2])
+	}
+	if string(sent[3].Body) != `{"offerId":"offer-1","consent":{"acceptedAt":"2026-12-27T10:15:00Z","textId":"loan-consent-tr","version":"2026-12-01"}}` || sent[3].Key != testWalletKey {
+		t.Fatalf("loan start %s", sent[3].Body)
+	}
+	if !strings.Contains(string(sent[4].Body), `"fundingCardId":"fc-1"`) || !strings.Contains(string(sent[4].Body), `"endUserId":"eu-1"`) {
+		t.Fatalf("card top-up body %s", sent[4].Body)
+	}
+	if !slices.Equal(WalletLoanTopupErrorCodes(), []string{"WALLET_LOAN_CODE_INVALID", "WALLET_OTP_MAX_ATTEMPTS", "WALLET_OTP_EXPIRED", "WALLET_OTP_NOT_FOUND", "WALLET_OTP_COOLDOWN", "WALLET_OTP_RESEND_LIMIT", "WALLET_LOAN_APPLICANT_INVALID", "WALLET_LOAN_NOT_ELIGIBLE", "WALLET_OPERATION_STATE_INVALID", "WALLET_PAYMENT_UNAVAILABLE"}) {
+		t.Fatal("loan top-up error codes")
+	}
+}
+
 func TestWalletRefusesBeforeSending(t *testing.T) {
 	transfer := func() map[string]any {
 		return map[string]any{"endUserId": "eu-1", "sourceWalletAccountId": "wa-1", "amount": "12550", "currency": "TRY"}
